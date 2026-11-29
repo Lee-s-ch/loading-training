@@ -563,7 +563,13 @@ for (const z of [-4.78, -3.72]) {
 }
 
 const bayCode = scene.children.slice(bayFrom);
+// LOOK: the baked contact AO (vertex colours) is too dark on its own — whole white pipes came out grey. Keep only part of it.
+const AO_KEEP = 0.4;
+function softenAO(root) { const done = new Set(); root.traverse((m) => { const c = m.geometry?.attributes.color; if (!m.isMesh || !c || done.has(c)) return; done.add(c);
+  for (let i = 0; i < c.count; i++) for (let k = 0; k < Math.min(3, c.itemSize); k++) c.setComponent(i, k, 1 - AO_KEEP * (1 - c.getComponent(i, k)));
+  c.needsUpdate = true; }); }
 new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath("https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/libs/draco/gltf/")).load("tex/bay.glb", (g) => {
+  softenAO(g.scene);
   const full = g.scene.getObjectByName("bay_static"), lite = g.scene.getObjectByName("bay_lite");
   if (!full) return;
   const prep = (o, shadow) => o.traverse((m) => {
@@ -653,6 +659,11 @@ function rackSurface(material, finish = "concrete") {
     shader.fragmentShader = "varying vec3 rackPos; uniform sampler2D rackBake, yardVariation;\n" + shader.fragmentShader.replace("#include <color_fragment>", `
       #include <color_fragment>
       ${weather}`);
+    if (finish === "yard") shader.fragmentShader = shader.fragmentShader.replace("#include <roughnessmap_fragment>", `
+      #include <roughnessmap_fragment>
+      float wheelLine = abs(abs(mod(rackPos.z + 3.3, 6.6) - 3.3) - 1.);
+      roughnessFactor *= 1. - .19 * (1.-smoothstep(.06,.22,wheelLine))
+        * (1.-smoothstep(5.,9.,abs(rackPos.x))) * (1.-smoothstep(40.,44.,abs(rackPos.z)));`);
   };
   material.needsUpdate = true;
 }
@@ -879,10 +890,10 @@ const socket = cyl(0.045, 0.06, M(0x2f9e4f), V(-1.4, 1.05, -1.29)); socket.rotat
 
 // Local oil drips sit just above the lane and yard, with a slightly wet finish.
 {
-  const oil = M(0x3f3c38, { alphaMap: texL.load("tex/oil_mask.jpg"), transparent: true,
-    depthWrite: false, roughness: 0.40, polygonOffset: true, polygonOffsetFactor: -2 });
-  for (const [x,z,size,angle] of [[-3.9,-1.08,1.8,.4],[1,-.65,1.65,2.1],[3.6,-1.08,1.25,-.8],[-4.35,-1.92,.95,1.2]]) {
-    const mark = flat(size, size*.8, oil, x, z, z < -1.5 ? .046 : .012, angle);
+  const oil = M(0x302d28, { alphaMap: texL.load("tex/oil_mask.jpg"), transparent: true,
+    depthWrite: false, roughness: 0.36, polygonOffset: true, polygonOffsetFactor: -2 });
+  for (const [x,z,w,d,angle] of [[-3.76,-2.12,1.52,.98,.38],[-1.45,-2.61,.83,.55,-.78],[3.47,-.87,1.75,1.22,2.28]]) {
+    const mark = flat(w, d, oil, x, z, z < -1.5 ? .046 : .012, angle);
     mark.raycast = () => {};
   }
 }
@@ -2698,6 +2709,7 @@ for (const x of [-7.4, 8.3]) {
 yardCode.push(...scene.children.slice(bollardFrom));
 const detailLoader = new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath("https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/libs/draco/gltf/"));
 detailLoader.load("tex/canopy.glb", ({ scene: model }) => {
+  softenAO(model); // LOOK:
   for (const [name, originals] of [["canopy", canopyCode], ["yard", yardCode], ["hills", []]]) {
     const part = model.getObjectByName(name);
     if (!part) continue;
@@ -2774,6 +2786,7 @@ function prepareEquipment(part, interactive) {
 // Keep the original moving meshes as transforms and ray targets. An invisible
 // material hides only the old surface, so its GLB children inherit motion and mode.
 detailLoader.load("tex/equipment.glb", ({ scene: model }) => {
+  softenAO(model); // LOOK:
   const keep = new Set([...originalControls, estop, bypass, gLamp, readyBtn, ulcLamp, anchor, lifeHook, lanyard, rodPole, rodBall, lcBox, ulcBox]);
   const pickTargets = new Set([...valves.children, ...rackHarness.children]);
   function install(name, parent, originals, truckCoordinates = false) {

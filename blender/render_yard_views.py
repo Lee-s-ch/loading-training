@@ -6,7 +6,7 @@ from mathutils import Vector
 
 root = Path(__file__).resolve().parents[1]
 tex = root / "preview2" / "tex"
-out = root / "blender" / "out" / "preview2_shots"
+out = root / "blender" / "out" / "round4_shots"
 out.mkdir(parents=True, exist_ok=True)
 bpy.ops.wm.read_factory_settings(use_empty=True)
 scene = bpy.context.scene
@@ -54,7 +54,7 @@ placements = {"touch_rod":(-4.2,.68,-3.1),"lower_lc":(1.3,1.5,-3.1),"upper_lc":(
     "fire_bottle":(4.6,0,-3.4)}
 for name,xyz in placements.items():
     place(name,xyz)
-obj["worker_rig"].rotation_euler.z = math.pi/2
+obj["worker_rig"].rotation_euler.z = math.pi
 # Parked upper arm uses the same two-link solution as updateArm.
 j, d = B((.2,5.1,-3.55)), B((.2,5.01,-1.9))
 v = d-j
@@ -185,16 +185,16 @@ rack_colour(bpy.data.materials["island_paint"],(.117,.412,.262))
 oil=bpy.data.materials.new("Oil film")
 oil.use_nodes=True
 oil_bs=oil.node_tree.nodes["Principled BSDF"]
-oil_bs.inputs["Base Color"].default_value=(.050,.045,.040,1)
-oil_bs.inputs["Roughness"].default_value=.4
+oil_bs.inputs["Base Color"].default_value=(.030,.026,.021,1)
+oil_bs.inputs["Roughness"].default_value=.36
 oil_map=oil.node_tree.nodes.new("ShaderNodeTexImage")
 oil_map.image=bpy.data.images.load(str(tex/"oil_mask.jpg"))
 oil_map.image.colorspace_settings.name="Non-Color"
 oil.node_tree.links.new(oil_map.outputs[0],oil_bs.inputs["Alpha"])
-for x,z,size,a in [(-3.9,-1.08,1.8,.4),(1,-.65,1.65,2.1),(3.6,-1.08,1.25,-.8),(-4.35,-1.92,.95,1.2)]:
+for x,z,w,d,a in [(-3.76,-2.12,1.52,.98,.38),(-1.45,-2.61,.83,.55,-.78),(3.47,-.87,1.75,1.22,2.28)]:
     bpy.ops.mesh.primitive_plane_add(size=1,location=B((x,.046 if z < -1.5 else .012,z)))
     patch=bpy.context.object
-    patch.scale=(size,size*.8,1)
+    patch.scale=(w,d,1)
     patch.rotation_euler.z=a
     patch.data.materials.append(oil)
 
@@ -203,6 +203,15 @@ scene.world.use_nodes=True
 env=scene.world.node_tree.nodes.new("ShaderNodeTexEnvironment")
 env.image=bpy.data.images.load(str(root/"blender/assets/overcast_industrial_courtyard_2k.hdr"))
 scene.world.node_tree.links.new(env.outputs[0],scene.world.node_tree.nodes["Background"].inputs[0])
+# Camera sees the display panorama while lighting keeps the inspection HDR.
+world_tree=scene.world.node_tree
+sky=world_tree.nodes.new("ShaderNodeTexEnvironment")
+sky.image=bpy.data.images.load(str(tex/"sky_overcast.jpg"))
+mix=world_tree.nodes.new("ShaderNodeMixRGB")
+world_tree.links.new(world_tree.nodes.new("ShaderNodeLightPath").outputs["Is Camera Ray"],mix.inputs[0])
+world_tree.links.new(env.outputs[0],mix.inputs[1])
+world_tree.links.new(sky.outputs[0],mix.inputs[2])
+world_tree.links.new(mix.outputs[0],world_tree.nodes["Background"].inputs[0])
 scene.render.engine="CYCLES"
 scene.cycles.samples=4
 scene.cycles.use_denoising=True
@@ -215,6 +224,8 @@ cam=scene.camera=bpy.context.object
 cam.data.clip_end=500
 cam.data.lens=36/(2*math.tan(math.radians(21))*16/9)
 views={
+    "cab_front":((-10.8,2.05,-2.35),(-3.9,1.92,-.07)),
+    "soffit":((-4.4,3.6,-2.4),(.4,6.5,-.5)),
     "overview":((11.5,7.2,-11),(1,2.3,-.6)),
     "follow":((-6.2,2.65,-2.45),(-3.3,1.05,-2.25)),
     "work_top":((2.4,5,-2.1),(.7,4.3,.4)),

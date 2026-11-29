@@ -254,10 +254,17 @@ if "--export" in args:
     o = merge(list(COL.objects), "bay_static")
     lite = merge(list(LITE.objects), "bay_lite")
     faces = (len(o.data.polygons), len(lite.data.polygons))
+    contact = "--preview2" in args
+    if contact:
+        sys.path.insert(0, os.path.dirname(__file__))
+        from bake_contact import bake_vertices
+        for obj in (o, lite):
+            bake_vertices([obj])
     bpy.ops.object.select_all(action="DESELECT"); o.select_set(True); lite.select_set(True)
     bpy.context.view_layer.objects.active = o
     bpy.ops.export_scene.gltf(filepath=path, export_format="GLB", use_selection=True, export_apply=True, export_yup=True,
                               export_cameras=False, export_lights=False, export_animations=False,
+                              export_vertex_color="ACTIVE" if contact else "MATERIAL",
                               export_draco_mesh_compression_enable=True, export_draco_mesh_compression_level=7,
                               export_draco_position_quantization=14, export_draco_normal_quantization=10)
     print("EXPORTED", path, faces)

@@ -125,6 +125,11 @@ def output(parts, camera, target, width, stage=None, weather=False):
                     streak = .5+.5*math.sin(x*27+y*19)
                     grime = .13*underside + base*(.19+.19*streak)
                     layer.data[i].color = (1-grime*.81,1-grime*.96,1-grime,1)
+        from bake_contact import bake_vertices
+        for group in [("canopy", "roof_skin"), ("neighbour",), ("island_gear", "upper_gear"),
+                      ("bottom_gear",), ("lower_lc",), ("upper_lc",)]:
+            if all(key in objects for key in group):
+                bake_vertices([objects[key] for key in group])
     if args.export:
         bpy.ops.export_scene.gltf(filepath=os.path.abspath(args.export), export_format='GLB',
             export_draco_mesh_compression_enable=True, export_draco_mesh_compression_level=7,

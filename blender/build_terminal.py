@@ -80,12 +80,30 @@ def terminal(roof, yard, skin):
         yard.cyl((24,4.8,z),.11,9.6,"zinc",n=8)
         yard.tube((24,9.55,z),(22.3,10.2,z),.085,"steel",n=8)
         yard.box((22.1,10.2,z),(.8,.16,.42),"zinc")
-    # Roof fascia closes the sheet ends; an opaque soffit blocks overhead daylight.
-    for x in range(-7,7):
-        skin.box((x,6.65-.035*(x+.5),0),(1.006,.075,86.39),"roofliner",0,tilt=-.035)
-    for i in range(17):
-        x = -7.35+i*.84
-        roof.box((x,6.59-.035*(x+.5),0),(.048,.055,86.35),"steel",0)
+    # Folded zinc liner. Split at purlin shoulders so the baked contact graduates
+    # back to daylight across each clear span.
+    material("galvanised_deck", "bac2c3", .57, .38)
+    skin.slots.append("galvanised_deck")
+    xs = sorted([-7.6,6.6] + [x+d for x in (-6.6,-3.5,-.5,2.6,5.6) for d in (-.34,0,.34)])
+    previous = None
+    for i in range(289):
+        for dz, depth in [(0,0),(.05,.069),(.12,.069),(.17,0)]:
+            z = -43.2+i*.3+dz
+            if z > 43.2001:
+                continue
+            row = [skin.bm.verts.new(B((x,6.682-.035*(x+.5)-depth,z))) for x in xs]
+            if previous:
+                for j in range(len(xs)-1):
+                    f = skin.bm.faces.new([previous[j],previous[j+1],row[j+1],row[j]])
+                    f.material_index = skin.slots.index("galvanised_deck")
+            previous = row
+    for x in (-5.11,-5.00,-4.92):
+        roof.cyl((x,5.96,0),.024,86,"black",2,n=8)
+    for x in (1.16,1.27):
+        roof.cyl((x,6.24,0),.031,86,"zinc",2,n=8)
+    for k in range(-6,7):
+        roof.box((1.21,6.195,k*6.6),(.27,.028,.055),"steel",0)
+        roof.box((1.21,6.40,k*6.6),(.029,.41,.035),"zinc",0)
     for z in (-43.18,43.18):
         roof.box((-.5,6.65,z),(14.2,.20,.09),"zinc",0,tilt=-.035)
     for x in (-5.2,-4.88):

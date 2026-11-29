@@ -3,6 +3,10 @@ import os
 import sys
 import bpy
 import numpy as np
+from pathlib import Path
+from mathutils import Vector
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from bake_contact import geometry_tree, hemisphere, visibility
 
 w, h = 1024, 320
 x = ((np.arange(w) + .5) / w * 24 - 12)[None, :]
@@ -36,6 +40,43 @@ for _ in range(110):
     wear += rng.uniform(.04,.18)*patch(cx,cz,rng.uniform(.04,.42),rng.uniform(.025,.16))
 wear += .28*patch(.45,-2.94,8.3,.24)
 rgb *= (1-np.clip(wear,0,.70)[:,:,None]) * rng.normal(1,.014,(h,w,1))
+# Trace a contact field at pavement, walkway and island surface heights against
+# the exported rack. Reuse the existing world-space floor lookup for this bake.
+tex = Path(__file__).resolve().parents[1] / "preview2" / "tex"
+bpy.ops.wm.read_factory_settings(use_empty=True)
+for asset in ("bay", "equipment"):
+    bpy.ops.import_scene.gltf(filepath=str(tex / (asset + ".glb")))
+def meshes(root):
+    return [o for o in [root, *root.children_recursive] if o.type == 'MESH']
+occluders = []
+for name in ("bay_static","island_gear","bottom_gear","lower_lc"):
+    obj = bpy.data.objects[name]
+    if name == "lower_lc":
+        obj.location = (1.3,3.1,1.5)
+    occluders.extend(meshes(obj))
+lite = bpy.data.objects["bay_lite"]
+lite.location.y = -6.6
+occluders.extend(meshes(lite))
+bpy.context.view_layer.update()
+tree = geometry_tree(occluders)
+directions = hemisphere(48)
+cw,ch = 384,112
+contact = np.ones((ch,cw))
+for j in range(ch):
+    pz = (j+.5)*6.6/ch-4.95
+    for i in range(cw):
+        px = (i+.5)*24/cw-12
+        height = 0
+        if -7.85 < px < 8.75 and -4.85 < pz < -2.95:
+            height = .16
+        elif -7.85 < px < 6.65 and -2.95 <= pz < -1.29:
+            height = .04
+        contact[j,i] = visibility(tree, Vector((px,-pz,height+.009)), directions, 4.3)
+u = (np.arange(w)+.5)*cw/w-.5
+v = (np.arange(h)+.5)*ch/h-.5
+rows = np.array([np.interp(u,np.arange(cw),row) for row in contact])
+field = np.array([np.interp(v,np.arange(ch),col,period=ch) for col in rows.T]).T
+rgb *= field[:,:,None]
 image = bpy.data.images.new("Rack floor",width=w,height=h,alpha=False)
 image.colorspace_settings.name = 'Non-Color'
 pixels = np.ones((h,w,4),dtype=np.float32)
@@ -66,13 +107,14 @@ def save_panorama(name,rgb):
     output.file_format = 'JPEG'
     output.save()
 
-save_panorama("yard_reflection",photo)
+if "--keep-reflection" not in sys.argv:
+    save_panorama("yard_reflection",photo)
 # Stretch the clear upper hemisphere down to the horizon. This avoids floating
 # photographed rooftops behind the modelled tank farm.
 photo = photo[np.rint(364+np.clip(elevation[:,0,0],0,1)*147).astype(int)]
-blend = np.clip(elevation/.12,0,1)
+blend = np.clip((elevation+.055)/.17,0,1)
 blend *= blend*(3-2*blend)
-horizon = np.array([.60,.65,.69]) - .35*np.maximum(-elevation,0)
+horizon = np.array([.83,.85,.86]) - .30*np.maximum(-elevation,0)
 # Broad stratiform cloud bands. The periodic lattice closes the panorama seam.
 cloud_field = np.zeros((512,1024))
 for nx,ny,weight in ((9,12,.060),(18,24,.030),(36,48,.015),(72,96,.006)):
@@ -86,5 +128,6 @@ for nx,ny,weight in ((9,12,.060),(18,24,.030),(36,48,.015),(72,96,.006)):
     b = lattice[iy[:,None]+1,ix]*(1-fx)+lattice[iy[:,None]+1,(ix+1)%nx]*fx
     cloud_field += weight*(a*(1-fy)+b*fy)
 cloud_amount = cloud_field[:,:,None] * np.clip((1-elevation)*3,0,1)
-sky_rgb = horizon*(1-blend)+(photo*[.78,.83,.90] - .09*np.maximum(elevation,0) + 1.5*cloud_amount)*blend
+sky_rgb = horizon*(1-blend)+(photo*[.83,.86,.89] - .07*np.maximum(elevation,0))*blend
+sky_rgb += cloud_amount * np.clip(1.15+3*elevation,0,1.55)
 save_panorama("sky_overcast",np.clip(sky_rgb,0,1))

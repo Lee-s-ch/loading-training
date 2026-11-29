@@ -3,6 +3,7 @@ from math import sin, cos, tau, pi
 from mathutils import Vector
 
 TM.update({
+    "accent": pm("Mineral blue enamel", 0x37697b, .38, .22),
     "gasket": pm("EPDM seals", 0x25282a, .78),
     "graphite": pm("Graphite grille", 0x42494b, .42, .28),
     "seat": pm("Woven seat cloth", 0x526067, .94),
@@ -154,8 +155,10 @@ def detailed_cab():
         part(.24,.087,.022,"graphite",(3.49,1.986,sign*1.228),.018)
         part(.178,.027,.022,"lip",(3.49,2.002,sign*1.245))
         for yy,xx in [(.55,4.58),(.80,4.61)]:
-            part(.48,.095,.32,"graphite",(xx,yy,sign*1.05),.023)
-            for k in range(7): part(.026,.012,.229,"lip",(xx+(k-3)*.060,yy+.053,sign*1.085),.003)
+            part(.48,.095,.36,"lip",(xx,yy,sign*1.08),.023)
+            part(.42,.017,.24,"graphite",(xx,yy+.048,sign*1.085),.004)
+            for k in range(7): part(.026,.012,.229,"lip",(xx+(k-3)*.060,yy+.062,sign*1.085),.003)
+        part(1.39,.036,.008,"accent",(4,1.86,sign*1.227),.003)
         # Seats, head restraints, seat piping and dashboard visible through the glass.
         part(.52,.15,.57,"seat",(3.79,1.99,sign*.63),.065)
         back=part(.16,.61,.56,"seat",(3.57,2.30,sign*.63),.066)
@@ -178,14 +181,16 @@ def detailed_cab():
     # Sculpted front fascia, nested grille and split lamps.
     forward=lambda x:lambda z,y:(x,y,z)
     outline=[(-.87,1.82),(.87,1.82),(.84,1.63),(.58,1.20),(.44,1.16),(-.44,1.16),(-.58,1.20),(-.84,1.63)]
-    plate("Intake bezel",outline,forward(5.015),forward(4.89),"graphite",.028)
+    plate("Intake bezel",[(z*1.09,1.49+(y-1.49)*1.14) for z,y in outline],forward(5.015),forward(4.89),"graphite",.028)
+    part(.022,.038,2.26,"accent",(4.946,1.864,0),.004)
+    part(.024,.017,2.22,"gasket",(4.972,1.76,0),.004)
     plate("Radiator shadow",[(z*.95,1.49+(y-1.49)*.90) for z,y in outline],forward(5.019),forward(5.011),"gasket")
     for i in range(6):
         yy=1.245+i*.098
         width=1.09+i*.104
         part(.041,.039,width,"graphite",(5.03,yy,0))
         part(.018,.009,width-.027,"lip",(5.048,yy+.012,0),.003)
-    part(.32,.37,2.40,"cab",(4.94,.79,0),.066)
+    part(.32,.37,2.40,"graphite",(4.94,.79,0),.066)
     part(.23,.13,2.31,"graphite",(4.975,.643,0),.038)
     part(.025,.125,1.17,"gasket",(5.10,.776,0),.012)
     for sign in (-1,1):
@@ -199,8 +204,8 @@ def detailed_cab():
             tcyl(.044,.023,TM["lens"],(xx+.008,1.34,sign*zz),axis="x",seg=24)
         part(.026,.14,.055,"tape",(5.061,1.35,sign*1.104))
         part(.04,.085,.25,"lens",(5.10,.80,sign*.94))
-    visor=[(4.52,3.10),(4.90,3.09),(4.92,3.15),(4.61,3.218)]
-    plate("Visor",visor,side(1.17),side(-1.17),"graphite",.028)
+    visor=[(4.52,3.10),(4.94,3.035),(4.96,3.145),(4.61,3.218)]
+    plate("Visor",visor,side(1.17),side(-1.17),"gasket",.028)
     for z in (-.9,-.42,0,.42,.9):
         part(.074,.055,.113,"tape",(4.42,3.55,z),.018)
 
