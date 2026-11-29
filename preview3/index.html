@@ -1117,12 +1117,12 @@ new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath("https://cdn.js
   const head = bones.get("Head");
   const target = new THREE.Quaternion(), parent = new THREE.Quaternion(), rigQ = new THREE.Quaternion(), swing = new THREE.Quaternion();
   const pa = new THREE.Vector3(), pb = new THREE.Vector3(), fwd = new THREE.Vector3(0, 0, 1), dq = new THREE.Quaternion();
-  const BODY = ["Hips", "Spine", "Spine1", "Spine2", "Neck"].filter((n) => bones.has(n));
+  const BODY = ["Hips", "Spine", "Spine1", "Spine2", "Neck", "LeftShoulder", "RightShoulder"].filter((n) => bones.has(n));
   const wRest = new Map(BODY.map((n) => [n, bones.get(n).quaternion.clone()]));
   const copyClip = () => {
     if (!YB.byName) return;
     for (const n of BODY) {
-      const joint = YB.byName.get(n), rest = YB.restQ.get(n);
+      const joint = YB.byName.get(n), rest = YB.neutralQ?.get(n) ?? YB.restQ.get(n);
       if (!joint || !rest) continue;
       if (n === "Hips") {
         // Convert the yaw-free rig-space swing to the source joint's bind axes.
@@ -1194,6 +1194,15 @@ new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath("https://cdn.js
       const pose = driverQ.clone().multiply(inverseHipsYaw).multiply(driverQ.clone().invert())
         .multiply(worldQ(YB.bones["h" + side])).multiply(hand.sourceToWorker);
       setWorldQ(hand.hand, pose);
+      // The clip turns the hand by twisting the forearm; the worker's forearm is only aimed, so all of that twist
+      // landed in the wrist (up to 170 degrees). Share it like a real arm: 60 % forearm, the rest in the wrist,
+      // wrist twist at most 45 degrees.
+      const tw = hand.rest.clone().invert().multiply(hand.hand.quaternion);
+      let a = 2 * Math.atan2(tw.y, tw.w); a = Math.atan2(Math.sin(a), Math.cos(a));
+      const share = THREE.MathUtils.clamp(0.6 * a, -1.2, 1.2), left = THREE.MathUtils.clamp(a - share, -0.78, 0.78) - (a - share);
+      _twistQ.setFromAxisAngle(UP, share); hand.hand.parent.quaternion.multiply(_twistQ);
+      hand.hand.quaternion.premultiply(_twistQ.invert());
+      if (left) hand.hand.quaternion.multiply(_twistQ.setFromAxisAngle(UP, left));
     }
     head.scale.setScalar(currentView === "fp" ? 0.001 : 1);
   };
@@ -1245,10 +1254,14 @@ new GLTFLoader().load("tex/driver.glb", (g) => {
     worldQ(driver).invert().multiply(worldQ(YB.bones["h" + side]))]));
   YB.mixer = new THREE.AnimationMixer(m);
   for (const c of g.animations) YB.acts[c.name] = YB.mixer.clipAction(c);
-  YB.acts.idle.play(); YB.cur = "idle"; YB.mixer.update(0);
-  YB.rest = YB.bones.hips.getWorldPosition(V(0, 0, 0)).y - driver.position.y;
+  YB.idle = YB.acts.idle_sym ? "idle_sym" : "idle"; /* symmetric stand when the clip file has it */
+  YB.acts[YB.idle].play(); YB.cur = YB.idle; YB.mixer.update(0);
+  // Shoulders are measured from the standing pose, not the T-pose: the clip's own lopsided idle shrug stays out and the
+  // worker's symmetric shoulders move only by what a clip adds (raising, reaching).
+  YB.neutralQ = new Map(["LeftShoulder", "RightShoulder"].map((n) => [n, byName.get(n)?.quaternion.clone()]));
+  YB.rest =YB.bones.hips.getWorldPosition(V(0, 0, 0)).y - driver.position.y;
 }, undefined, () => {});
-const DOWN = V(0, -1, 0), UP = V(0, 1, 0);
+const DOWN = V(0, -1, 0), UP = V(0, 1, 0), _twistQ = new THREE.Quaternion();
 const hipsYaw = new THREE.Quaternion(), inverseHipsYaw = new THREE.Quaternion();
 YB.hipsSwing = new THREE.Quaternion();
 function ybBody() {
@@ -1315,7 +1328,7 @@ function ybPose(dt, walking, onLadder, ladder, holdingLever) {
     ybPlay(ladder, { ts: 0, time, fade: 0 });
   } else if (onLadder) {
     // Keep the existing procedural mount and exit legs.
-    ybPlay("idle");
+    ybPlay(YB.idle);
   } else if (work) {
     const ts = act.reverse ? -1 : 1, dur = work.getClip().duration;
     if (YB.seg !== act) {
@@ -1328,7 +1341,7 @@ function ybPose(dt, walking, onLadder, ladder, holdingLever) {
     work.time = time - ts * dt;
   } else if (walking) ybPlay("walk_sym", { ts: (act?.walk ? act.speed : 1.8) / 1.45 });
   else if (leverClip) ybPlay("lever_pull");
-  else ybPlay("idle");
+  else ybPlay(YB.idle);
   YB.mixer.update(dt);
   ybBody();
   if (onLadder && !ladder) {
@@ -1725,34 +1738,47 @@ function setWorldQ(o, q) {
   o.quaternion.copy(worldQ(o.parent).invert().multiply(q));
 }
 // The posed joints give the actual limb lengths and bend plane.
-function contactIK(upper, lower, end, target, weight, offset = V(0, 0, 0)) {
-  const shoulder = upper.getWorldPosition(V(0, 0, 0));
-  const elbow = lower.getWorldPosition(V(0, 0, 0));
-  const wrist = end.getWorldPosition(V(0, 0, 0));
-  const upperDir = elbow.clone().sub(shoulder), lowerDir = wrist.clone().sub(elbow);
-  const l1 = upperDir.length(), l2 = lowerDir.length();
-  const axis = target.clone().sub(offset).sub(shoulder);
-  const d = THREE.MathUtils.clamp(axis.length(), Math.abs(l1 - l2) + 1e-5, l1 + l2);
-  const line = wrist.clone().sub(shoulder).normalize();
-  if (axis.lengthSq() < 1e-10) axis.copy(line);
-  axis.normalize();
-  const pole = upperDir.clone().addScaledVector(line, -upperDir.dot(line));
-  if (pole.lengthSq() < 1e-8) {
-    pole.copy(DOWN).applyQuaternion(worldQ(rig));
-    pole.addScaledVector(line, -pole.dot(line));
-    if (pole.lengthSq() < 1e-8) pole.set(1, 0, 0).addScaledVector(line, -line.x);
-  }
-  pole.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(line, axis)).normalize();
-  const along = (l1 * l1 - l2 * l2 + d * d) / (2 * d);
-  const newUpper = axis.clone().multiplyScalar(along).addScaledVector(pole, Math.sqrt(Math.max(0, l1 * l1 - along * along)));
-  const newLower = axis.multiplyScalar(d).sub(newUpper);
-  const turn = (from, to) => new THREE.Quaternion().setFromUnitVectors(from.normalize(), to.normalize());
+// keepWorld: how much the end bone keeps its world rotation (1 for feet: soles stay level; 0 for hands: the hand
+// follows the forearm, otherwise the wrist and forearm twist as the arm moves). The offset (palm/fingertip) is carried
+// in the end bone's frame, and two passes let it settle after the hand has turned with the arm.
+function contactIK(upper, lower, end, target, weight, offset = V(0, 0, 0), keepWorld = 1) {
   const base = [upper, lower, end].map((o) => o.quaternion.clone());
   const endQ = worldQ(end);
-  const upperTurn = turn(upperDir, newUpper);
-  setWorldQ(upper, worldQ(upper).premultiply(upperTurn));
-  setWorldQ(lower, worldQ(lower).premultiply(turn(lowerDir.applyQuaternion(upperTurn), newLower)));
-  setWorldQ(end, endQ);
+  const offLocal = offset.clone().applyQuaternion(endQ.clone().invert());
+  const turn = (from, to) => new THREE.Quaternion().setFromUnitVectors(from.clone().normalize(), to.clone().normalize());
+  for (let pass = 0; pass < 2; pass++) {
+    const shoulder = upper.getWorldPosition(V(0, 0, 0));
+    const elbow = lower.getWorldPosition(V(0, 0, 0));
+    const wrist = end.getWorldPosition(V(0, 0, 0));
+    const upperDir = elbow.clone().sub(shoulder), lowerDir = wrist.clone().sub(elbow);
+    const l1 = upperDir.length(), l2 = lowerDir.length();
+    const axis = target.clone().sub(offLocal.clone().applyQuaternion(worldQ(end))).sub(shoulder);
+    const d = THREE.MathUtils.clamp(axis.length(), Math.abs(l1 - l2) + 1e-5, l1 + l2);
+    const line = wrist.clone().sub(shoulder).normalize();
+    if (axis.lengthSq() < 1e-10) axis.copy(line);
+    axis.normalize();
+    const pole = upperDir.clone().addScaledVector(line, -upperDir.dot(line));
+    if (pole.lengthSq() < 1e-8) {
+      pole.copy(DOWN).applyQuaternion(worldQ(rig));
+      pole.addScaledVector(line, -pole.dot(line));
+      if (pole.lengthSq() < 1e-8) pole.set(1, 0, 0).addScaledVector(line, -line.x);
+    }
+    pole.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(line, axis)).normalize();
+    const along = (l1 * l1 - l2 * l2 + d * d) / (2 * d);
+    const newUpper = axis.clone().multiplyScalar(along).addScaledVector(pole, Math.sqrt(Math.max(0, l1 * l1 - along * along)));
+    const newLower = axis.multiplyScalar(d).sub(newUpper);
+    // Upper arm: swing to the new direction, then roll about it so the elbow hinge (normal of the shoulder-elbow-wrist
+    // plane) carries over; the forearm then only folds about that hinge and never rolls on its own.
+    const swingQ = turn(upperDir, newUpper);
+    const nOld = upperDir.clone().cross(lowerDir).applyQuaternion(swingQ), nNew = newUpper.clone().cross(newLower);
+    const u = newUpper.clone().normalize();
+    nOld.addScaledVector(u, -nOld.dot(u)); nNew.addScaledVector(u, -nNew.dot(u));
+    const upperQ = nOld.lengthSq() > 1e-8 && nNew.lengthSq() > 1e-8 ? turn(nOld, nNew).multiply(swingQ) : swingQ;
+    setWorldQ(upper, worldQ(upper).premultiply(upperQ));
+    setWorldQ(lower, worldQ(lower).premultiply(turn(lowerDir.applyQuaternion(upperQ), newLower)));
+    if (keepWorld > 0) setWorldQ(end, worldQ(end).slerp(endQ, keepWorld));
+    end.updateMatrixWorld(true);
+  }
   [upper, lower, end].forEach((o, i) => o.quaternion.copy(base[i].slerp(o.quaternion, weight)));
 }
 const HAND_IK = {
@@ -1772,7 +1798,7 @@ function handContact(side, target, weight, point = false) {
     const wrist = w.hand.getWorldPosition(V(0, 0, 0));
     const offset = point ? indexTip(w).sub(wrist)
       : w.middle.getWorldPosition(V(0, 0, 0)).sub(wrist).setLength(0.09);
-    contactIK(w.arm, w.forearm, w.hand, target, weight, offset);
+    contactIK(w.arm, w.forearm, w.hand, target, weight, offset, 0);
   } else {
     const a = arms[side];
     const offset = V(0, point ? -0.12 : -0.09, 0).applyQuaternion(worldQ(a.hand));

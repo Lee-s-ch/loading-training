@@ -1038,6 +1038,65 @@ def add_channel(animation, node, prop, input_index, output_index):
                                   "target": {"node": node, "path": prop}})
 
 
+def symmetric_frames(glb, rig, source_name, half_cycle):
+    """Mirror-symmetric version of a source clip, sampled at 30 fps.
+
+    Each left/right pair becomes the average of itself and the other side mirrored (half a cycle later for a gait,
+    at the same moment for a standing clip); the trunk becomes the average of itself and its own mirror. The result
+    satisfies right(t) = mirror(left(t + shift)) exactly, so neither side keeps the source's lopsidedness."""
+    source = next(a for a in glb.animations if a["name"] == source_name)
+    duration = max(float(glb.stream(s["input"])[-1, 0]) for s in source["samplers"])
+    count = int(round(duration * 30))
+    shift = duration / 2 if half_cycle else 0.
+    mirror = np.diag([-1., 1., 1.])
+    hips_rest = rig.rest_r[rig.hips]
+    rest_rel = {s + b: hips_rest.T @ rig.rest_r[rig.names[s + b]] for s in SIDES for b in ARMS + LEGS}
+    parent = rig.parent[rig.hips]
+
+    def average(a, b):
+        return matrix(slerp(quaternion(a), quaternion(b), .5))
+
+    def delta(state, bone):
+        return state.rotation("Hips").T @ state.rotation(bone) @ rest_rel[bone].T
+
+    frames = []
+    for k in range(count + 1):
+        t = min(k / 30, duration) % duration
+        a = rig.state(rig.sample(glb, source, t))
+        b = rig.state(rig.sample(glb, source, (t + shift) % duration))
+        pose = rig.state(rig.sample(glb, source, t))
+        hips_world = (a.get("Hips") + mirror @ b.get("Hips")) / 2
+        parent_r = pose.r[parent] if parent >= 0 else np.eye(3)
+        parent_p = pose.p[parent] if parent >= 0 else np.zeros(3)
+        pose.t = parent_r.T @ (hips_world - parent_p)
+        pose.refresh(("Hips",))
+        for bone in TRUNK:
+            pose.orient(bone, average(a.rotation(bone), mirror @ b.rotation(bone) @ mirror))
+        for bone in ARMS + LEGS:
+            for side, other in ((L, R), (R, L)):
+                d = average(delta(a, side + bone), mirror @ delta(b, other + bone) @ mirror)
+                pose.orient(side + bone, pose.rotation("Hips") @ d @ rest_rel[side + bone])
+        for side in SIDES:
+            rig.curl(pose.q, side, "relax")
+        pose.refresh()
+        frames.append(pose.result())
+    return frames
+
+
+def side_gap(rig, frames, shift_frames):
+    """Worst left/right mismatch of the elbow path in the Spine2 frame, left mirrored (cm)."""
+    mirror = np.diag([-1., 1., 1.])
+    worst = 0.
+    states = [rig.state(f) for f in frames[:-1]]
+    n = len(states)
+    for i, s in enumerate(states):
+        o = states[(i + shift_frames) % n]
+        right = s.rotation("Spine2").T @ (s.get(R + "ForeArm") - s.get("Spine2"))
+        left = o.rotation("Spine2").T @ (o.get(L + "ForeArm") - o.get("Spine2"))
+        worst = max(worst, np.linalg.norm(right - mirror @ left))
+    return worst * 100
+
+
 def walk_sym(glb, rig):
     walk = next(a for a in glb.animations if a["name"] == "walk")
     animation = copy.deepcopy(walk)
@@ -1484,11 +1543,11 @@ def main():
     assert len(glb.doc["nodes"]) == 130 and not glb.doc.get("skins") and not glb.doc.get("meshes")
     clips, durations = {}, {}
     keys = key_data()
-    output_names = set(keys) | {"ladder_up", "ladder_down", "walk_sym"}
+    output_names = set(keys) | {"ladder_up", "ladder_down", "walk_sym", "idle_sym"}
     # Keep reruns append-only with respect to the seven source clips. Discard
     # only the suffix written by this builder, using the original view extents.
     if len(glb.animations) > len(ORIGINAL):
-        assert {a["name"] for a in glb.animations[len(ORIGINAL):]} == output_names
+        assert {a["name"] for a in glb.animations[len(ORIGINAL):]} <= output_names
         first_input = glb.animations[len(ORIGINAL)]["samplers"][0]["input"]
         first_view = glb.doc["accessors"][first_input]["bufferView"]
         offset = glb.doc["bufferViews"][first_view]["byteOffset"]
@@ -1509,7 +1568,14 @@ def main():
     for name, frames in clips.items():
         append_clip(glb, rig, name, frames, keys.get(name))
         durations[name] = (len(frames) - 1) / 30
-    clips["walk_sym"], durations["walk_sym"] = walk_sym(glb, rig)
+    # Walk and stand are rebuilt fully mirror-symmetric (the Mixamo sources lean to one side; copying only the left
+    # arm onto the right still left the legs, hips and spine lopsided).
+    for name, source, half in (("walk_sym", "walk", True), ("idle_sym", "idle", False)):
+        frames = symmetric_frames(glb, rig, source, half)
+        append_clip(glb, rig, name, frames, [0, len(frames) - 1])
+        clips[name], durations[name] = frames, (len(frames) - 1) / 30
+        shift = (len(frames) - 1) // 2 if half else 0
+        print(f"{name}: elbow path left/right worst gap {side_gap(rig, frames, shift):.3f} cm", flush=True)
     glb.write(export)
     written = GLB(export)
     identical = before == [written.hash_animation(a) for a in written.animations[:len(ORIGINAL)]]
