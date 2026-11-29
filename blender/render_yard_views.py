@@ -6,7 +6,7 @@ from mathutils import Vector
 
 root = Path(__file__).resolve().parents[1]
 tex = root / "preview2" / "tex"
-out = root / "blender" / "out" / "round4_shots"
+out = root / "blender" / "out" / "round5_shots"
 out.mkdir(parents=True, exist_ok=True)
 bpy.ops.wm.read_factory_settings(use_empty=True)
 scene = bpy.context.scene
@@ -16,6 +16,10 @@ def B(p):
 for asset in ("canopy", "bay", "equipment", "tanker", "worker"):
     bpy.ops.import_scene.gltf(filepath=str(tex / (asset + ".glb")))
 obj = bpy.data.objects
+for item in obj:
+    if item.type=='MESH':
+        item.rotation_mode='XYZ'
+obj["roof_skin"].visible_shadow=False
 
 def place(name, xyz):
     obj[name].location = B(xyz)
@@ -38,6 +42,13 @@ obj["storage_tank"].hide_render = True
 for z in (0,13.2):
     body = copy("tanker_body", (.6,0,z))
     body.scale.x = -1
+    if z:
+        for slot in body.material_slots:
+            if slot.material.name.startswith("cab_paint"):
+                cab=slot.material.copy()
+                slot.link='OBJECT'
+                slot.material=cab
+                cab.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value=(.19,.27,.32,1)
     for x in (-4.7,-3.55,-2.4,3.9):
         for side in (-1,1):
             wheel = copy("tanker_wheel", (.6-x,.52,z+side))
@@ -94,12 +105,12 @@ def hose(name, points, radius, colour):
     curve.materials.append(mat)
     bottom.append(name)
 for i,x in enumerate((.5,1.9)):
-    hose("Product hose "+str(i),[(x,4.4,-2.95),(x,2.7,-2.91),(x,1.7,-2.84),(x,1.3,-2.82)],.07,(.038,.044,.041))
+    hose("Product hose "+str(i),[(x,4.4,-2.95),(x,2.7,-2.91),(x,1.7,-2.82),(x,1.3,-2.82)],.062,(.038,.044,.041))
     if i:
         bottom.append(copy("hose_coupling",(x,1.3,-2.82)).name)
     else:
         place("hose_coupling",(x,1.3,-2.82))
-hose("Vapour hose",[(3.95,.3,-3.55),(3.95,1.6,-3.45),(3.72,2.07,-3.1),(3.82,1.6,-3.05),(3.82,1.2,-2.93)],.085,(.6,.51,.32))
+hose("Vapour hose",[(3.95,.3,-3.55),(3.95,1.6,-3.45),(3.72,2.07,-3.1),(3.82,1.6,-2.93),(3.82,1.2,-2.93)],.056,(.13,.16,.14))
 place("vapour_coupling",(3.82,1.2,-2.93))
 for name in ("vapour_port","earth_socket"):
     obj[name].rotation_euler.x=math.pi/2
@@ -179,8 +190,14 @@ def rack_colour(material, base):
     wire(gain.outputs[0],mix.inputs[2])
     wire(mix.outputs[0],n.get("Principled BSDF").inputs["Base Color"])
 rack_colour(mat,base)
-rack_colour(bpy.data.materials["lane_concrete"],(.37,.38,.37))
-rack_colour(bpy.data.materials["island_paint"],(.117,.412,.262))
+lane=bpy.data.materials["lane_concrete"]
+lane_base=lane.node_tree.nodes["Principled BSDF"].inputs["Base Color"].links[0].from_socket
+lane_mix=lane.node_tree.nodes.new("ShaderNodeMixRGB")
+lane_mix.blend_type='MULTIPLY'
+lane_mix.inputs[0].default_value=1
+lane_mix.inputs[2].default_value=(.37,.38,.37,1)
+lane.node_tree.links.new(lane_base,lane_mix.inputs[1])
+rack_colour(lane,lane_mix.outputs[0])
 
 oil=bpy.data.materials.new("Oil film")
 oil.use_nodes=True
@@ -224,12 +241,12 @@ cam=scene.camera=bpy.context.object
 cam.data.clip_end=500
 cam.data.lens=36/(2*math.tan(math.radians(21))*16/9)
 views={
-    "cab_front":((-10.8,2.05,-2.35),(-3.9,1.92,-.07)),
-    "soffit":((-4.4,3.6,-2.4),(.4,6.5,-.5)),
     "overview":((11.5,7.2,-11),(1,2.3,-.6)),
     "follow":((-6.2,2.65,-2.45),(-3.3,1.05,-2.25)),
-    "work_top":((2.4,5,-2.1),(.7,4.3,.4)),
-    "lower_lc":((2.3,2,-1.62),(1.2,1.75,-3.1)),
+    "island":((-.6,2.4,-2.1),(1.3,.20,-3.66)),
+    "cart":((8.95,1.4,-2.62),(7.25,.60,-3.75)),
+    "kerb_wear":((-6.74,2.23,-2.86),(-6.27,.17,-3.52)),
+    "parked_stainless":((8.6,3.1,3.93),(1.7,1.9,6.6)),
     "work_bottom":((-.7,3.4,-3.5),(1.1,.9,-1.6))}
 for name,(eye,target) in views.items():
     for key in top:
@@ -245,9 +262,22 @@ for name,(eye,target) in views.items():
 # Check the deployed product hoses in the same camera, retaining the stowed shot.
 for i,(sx,x) in enumerate(((.5,.3),(1.9,1.8))):
     curve=obj["Product hose "+str(i)].data
-    for bp,p in zip(curve.splines[0].bezier_points,[(sx,4.4,-2.95),(sx,2.4,-2.91),(x,1.35,-1.76),(x,.95,-1.42)]):
+    for bp,p in zip(curve.splines[0].bezier_points,[(sx,4.4,-2.95),(sx,2.4,-2.91),(x,.95,-1.84),(x,.95,-1.42)]):
         bp.co=B(p)
+    curve.splines[0].bezier_points[-2].handle_right_type='VECTOR'
+    curve.splines[0].bezier_points[-1].handle_left_type='VECTOR'
     name="hose_coupling" if i==0 else "hose_coupling.001"
-    place(name,(x,.95,-1.42)).rotation_euler.x=math.pi/2
+    place(name,(x,.95,-1.42)).rotation_euler.x=-math.pi/2
+place("vapour_coupling",(2.75,1.5,-1.36)).rotation_euler.x=-math.pi/2
+points=obj["Vapour hose"].data.splines[0].bezier_points
+points[-2].co=B((2.75,1.5,-1.78))
+points[-1].co=B((2.75,1.5,-1.36))
+points[-2].handle_right_type=points[-1].handle_left_type='VECTOR'
+cam.location=B((1.10,1.30,-2.19))
+cam.rotation_euler=(B((.36,.95,-1.50))-cam.location).to_track_quat('-Z','Y').to_euler()
 scene.render.filepath=str(out/"blender_work_bottom_connected.jpg")
+bpy.ops.render.render(write_still=True)
+cam.location=B((3.33,1.91,-2.27))
+cam.rotation_euler=(B((2.75,1.5,-1.48))-cam.location).to_track_quat('-Z','Y').to_euler()
+scene.render.filepath=str(out/"blender_vapour_connected.jpg")
 bpy.ops.render.render(write_still=True)

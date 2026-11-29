@@ -167,10 +167,25 @@ for x,y,z,r in [(x,.95,-1.25,.09) for x in (-.2,.3,.8,1.3,1.8,2.3)]:
     ports.cyl((x,y,z),r,.16,"zinc",2)
     bearing(ports,(x,y,z-.065),r*1.15,2)
     ports.cyl((x,y,z-.099),r*.74,.01,"black",2)
+    if preview2:
+        ports.cyl((x,y,-1.377),.081,.056,"alloy",2,n=28)
+        ports.cyl((x,y,-1.405),.092,.018,"alloy",2,n=28)
+        ports.cyl((x,y,-1.416),.068,.009,"black",2,n=28)
+        if x not in (.3,1.8):
+            ports.cyl((x,y,-1.423),.091,.022,"steel",2,n=24)
+            for dx in (-.045,.045):
+                ports.tube((x+dx,y,-1.436),(x+dx,y,-1.464),.009,"zinc")
+            ports.cyl((x,y,-1.464),.009,.09,"zinc",0)
+            for a,b in [((x-.074,y,-1.42),(x-.09,y-.12,-1.39)),
+                        ((x-.09,y-.12,-1.39),(x-.055,y-.07,-1.29))]:
+                ports.tube(a,b,.0035,"black",n=6)
 
 # The original sockets rotate a local Y cylinder onto the truck's Z axis.
 for name,r,h,mat in [("vapour_port",.10,.12,"alloy"),("earth_socket",.045,.06,"green")]:
     p=part(name)
+    if preview2 and name=="vapour_port":
+        p.cyl((0,-.084,0),.083,.064,"alloy")
+        p.cyl((0,-.113,0),.095,.014,"steel")
     p.cyl((0,0,0),r,h,mat)
     p.cyl((0,-h*.38,0),r*1.12,h*.2,"steel")
     p.cyl((0,-h*.51,0),r*.68,.008,"black")
@@ -239,12 +254,42 @@ if preview2:
 for name,r,h,mat in [("earth_plug",.045,.14,"green"),("hose_coupling",.095,.2,"alloy"),
         ("vapour_coupling",.1,.16,"brass"),("breakaway_a",.04,.1,"black"),("breakaway_b",.04,.1,"green")]:
     p=part(name)
+    if preview2 and "coupling" in name:
+        vapour=name=="vapour_coupling"
+        hose=.056 if vapour else .062
+        barrel=.088 if vapour else .105
+        p.cyl((0,.007,0),barrel+.008,.022,"steel",n=32)
+        # Recessed seat and central poppet are visible from below while parked.
+        p.cyl((0,-.005,0),barrel*.85,.003,"black",n=32)
+        p.cyl((0,-.007,0),barrel*.56,.003,"zinc",n=28)
+        p.cyl((0,-.009,0),.017,.004,"alloy",n=6)
+        p.cyl((0,.060,0),barrel,.094,"alloy",n=32)
+        p.tube((0,.104,0),(0,.161,0),barrel,"alloy",hose+.006,n=32)
+        p.cyl((0,.207,0),hose+.004,.098,"zinc",n=32)
+        for y in (.174,.232):
+            p.cyl((0,y,0),hose+.008,.014,"alloy",n=32)
+            p.box((hose+.008,y,0),(.014,.019,.025),"steel",.003)
+        for side in (-1,1):
+            x=side*(barrel+.006)
+            p.cyl((x,.067,0),.023,.026,"steel",0)
+            p.cyl((x+side*.016,.067,0),.012,.009,"brass",0,n=6)
+            end=(side*(barrel+.045),.166 if vapour else .19,.031)
+            p.tube((x,.067,0),end,.010 if vapour else .014,"brass" if vapour else "alloy")
+            if not vapour:
+                p.tube(end,(side*.097,.218,.057),.014,"alloy")
+        if not vapour:
+            p.cyl((0,.218,.057),.017,.20,"black",0)
+        continue
     p.cyl((0,0,0),r,h,mat)
     for y in (-h*.38,h*.38):
         p.cyl((0,y,0),r*1.12,h*.16,"steel",n=12)
     if "coupling" in name:
         for s in (-1,1):
             p.box((s*r,.012,0),(.025,h*.75,.035),"alloy",tilt=s*.2)
+
+if preview2:
+    from build_bay_props import furnish
+    furnish(floor)
 
 def stage(objs):
     # Assemble the moving pieces for a single inspection shot.

@@ -258,9 +258,17 @@ if "--export" in args:
     if contact:
         sys.path.insert(0, os.path.dirname(__file__))
         from bake_contact import bake_vertices
+        from build_floor_finish import paint_surfaces, floor_uv, parked_tanker
+        from pathlib import Path
+        paint_surfaces(MAT)
         for obj in (o, lite):
+            floor_uv(obj)
             bake_vertices([obj])
+        parked = parked_tanker(o, Path(ROOT)/"preview2/tex/tanker.glb")
     bpy.ops.object.select_all(action="DESELECT"); o.select_set(True); lite.select_set(True)
+    if contact:
+        for item in parked:
+            item.select_set(True)
     bpy.context.view_layer.objects.active = o
     bpy.ops.export_scene.gltf(filepath=path, export_format="GLB", use_selection=True, export_apply=True, export_yup=True,
                               export_cameras=False, export_lights=False, export_animations=False,
