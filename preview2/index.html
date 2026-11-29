@@ -1322,6 +1322,9 @@ function ribMat({ base, groove, wire = "#7d8583", stripe = null, rough = 0.55 })
 const ribTube = (opts, r, pitch) => { const mat = ribMat(opts), m = liveTube(mat, r, 16, bottomOnly); m.userData.pitch = pitch; m.userData.ribMaps = [mat.map, mat.normalMap]; return m; };
 const hoseTubes = [0, 1].map(() => ribTube({ base: "#2b2e2d", groove: "#0e0f0f", stripe: "#c9a227" }, 0.062, 0.035)); // 4" product hoses, yellow lay-line
 const hoseEnds = [cyl(0.095, 0.2, M(0xb9bfbc, { metalness: 0.6, roughness: 0.4 }), null, bottomOnly), cyl(0.095, 0.2, M(0xb9bfbc, { metalness: 0.6, roughness: 0.4 }), null, bottomOnly)];
+// The coupler is turned by −k·90° about x (stowed: axis vertical, face down; connected: axis level, face toward the
+// truck). Its local +y is the hose tail, and the last stretch of hose leaves along that same axis.
+const hoseAxis = (k) => { const a = (Math.PI / 2) * k; return V(0, Math.cos(a), -Math.sin(a)); };
 let flowCurve = null;
 const ARM_END = V(0, 0, 0);
 let armKey = "";
@@ -1344,13 +1347,14 @@ function updateArm() {
   } else {
     MODES.bottom.hoses.forEach((h, i) => {
       const e = h.a.clone().lerp(h.b, k);
-      // hangs from the overhead swivel, bellies out under its own weight, then turns down into the coupler
-      const top = V(h.start.x, Math.max(e.y + 1.4, 2.4), h.start.z + 0.04), entry = e.clone().add(V(0, 0.4, -0.32 * k - 0.02));
+      // hangs from the overhead swivel, bellies out under its own weight, then runs straight into the coupler along its axis
+      const top = V(h.start.x, Math.max(e.y + 1.4, 2.4), h.start.z + 0.04), ax = hoseAxis(k);
+      const entry = e.clone().addScaledVector(ax, 0.32), tail = e.clone().addScaledVector(ax, 0.16);
       const belly = top.clone().lerp(entry, 0.55).add(V(0, -0.18 - 0.12 * k, -0.1 - 0.12 * k));
-      const c = new THREE.CatmullRomCurve3([h.start, top, belly, entry, e], false, "centripetal");
+      const c = new THREE.CatmullRomCurve3([h.start, top, belly, entry, tail, e], false, "centripetal");
       setTube(hoseTubes[i], c, 72, keyOf(e));
       hoseEnds[i].position.copy(e);
-      hoseEnds[i].rotation.set(Math.PI / 2 * k, 0, 0);
+      hoseEnds[i].rotation.set(-Math.PI / 2 * k, 0, 0); // local +y (hose tail) follows hoseAxis(k): up when stowed, toward the island when connected
       if (i === 0) { flowCurve = c; ARM_END.copy(e); }
     });
   }
@@ -1360,8 +1364,9 @@ const vaporTube = ribTube({ base: "#5b6a5f", groove: "#1d241f", wire: "#9ea5a0",
 const vaporEnd = cyl(0.1, 0.16, M(0xb9bfbc, { metalness: 0.6, roughness: 0.4 }), null, bottomOnly);
 function updateVapor() {
   const e = posOf(T.vapor), s = V(3.95, 0.3, -3.55); if (vaporTube.userData.key === keyOf(e)) return;
-  vaporEnd.position.copy(e); vaporEnd.rotation.set(Math.PI / 2 * ease(T.vapor.k), 0, 0);
-  setTube(vaporTube, new THREE.CatmullRomCurve3([s, V(3.95, 1.6, -3.45), V(3.72, 2.07, -3.1), e.clone().add(V(0, 0.4, -0.12)), e], false, "centripetal"), 72, keyOf(e));
+  vaporEnd.position.copy(e); vaporEnd.rotation.set(-Math.PI / 2 * ease(T.vapor.k), 0, 0);
+  const ax = hoseAxis(ease(T.vapor.k));
+  setTube(vaporTube, new THREE.CatmullRomCurve3([s, V(3.95, 1.6, -3.45), V(3.72, 2.07, -3.1), e.clone().addScaledVector(ax, 0.3), e.clone().addScaledVector(ax, 0.14), e], false, "centripetal"), 72, keyOf(e));
 }
 const flow = [];
 for (let i = 0; i < 12; i++) { const p = mesh(new THREE.SphereGeometry(0.035, 10, 8), M(0x8ce0b4, { emissive: 0x3fb07f, emissiveIntensity: 0.9 })); p.visible = false; flow.push(p); }
