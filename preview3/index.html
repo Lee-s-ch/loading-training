@@ -1311,8 +1311,10 @@ function ybPlay(name, { loop = true, ts = 1, time = null, fade = 0.25, restart =
 function ladderClip(onLadder) {
   if (!onLadder || !act?.walk) return null;
   const dy = act.walk.y - driver.position.y;
-  const name = act.walk === S.ladderTop && dy > 0 ? "ladder_up"
-    : act.walk === S.ladderMount && dy < 0 ? "ladder_down" : null;
+  /* the whole climb uses the climbing clip: ground -> bumper step -> rungs -> deck edge, and back down,
+     so he never rises or sinks in the standing pose */
+  const name = dy > 0.01 && [S.ladderMount, S.ladderTop, S.ladderExit].includes(act.walk) ? "ladder_up"
+    : dy < -0.01 && [S.ladderTop, S.ladderMount, S.ladderFoot].includes(act.walk) ? "ladder_down" : null;
   return name && YB.acts[name] ? name : null;
 }
 function ybPose(dt, walking, onLadder, ladder, holdingLever) {
@@ -1386,12 +1388,15 @@ let mode = "top";
 // ---------- things that move between two places ----------
 const T = {
   plug: { on: false, k: 0, a: V(-1.02, 0.98, -2.95), b: V(-1.4, 1.05, -1.36) },
-  chock: { on: false, k: 0, a: V(2.3, 0.12, -2.8), b: V(2.3, 0.12, -1.02) },
+  chock: { on: false, k: 0, a: V(2.3, 0.12, -2.8), b: V(2.3, 0.12, -1.02), drop: 0.05 }, /* drop: block centre below the gripping palm */
   arm: { on: false, k: 0 },
   vapor: { on: false, k: 0, a: V(3.82, 1.2, -2.93), b: V(2.75, 1.5, -1.36) },
 };
 const ease = (k) => k * k * (3 - 2 * k);
-const posOf = (t) => t.a.clone().lerp(t.b, ease(t.k)).add(V(0, Math.sin(Math.PI * t.k) * 0.12, 0));
+/* a part the driver is carrying (t.held) sits in his right palm; otherwise it rests at a or b (k eases between them only
+   when it is switched without the driver, e.g. the side-panel checkbox) */
+const posOf = (t) => t.held ? rightPalm().add(V(0, -(t.drop ?? 0), 0))
+  : t.a.clone().lerp(t.b, ease(t.k)).add(V(0, Math.sin(Math.PI * t.k) * 0.12, 0));
 
 class Coil extends THREE.Curve {
   constructor(a, b, sag, r, turns) { super(); Object.assign(this, { a, b, sag, r, turns }); }
@@ -1819,11 +1824,14 @@ function poseContacts(ladder, holdingLever) {
   if (ladder) {
     const phase = YB.acts[ladder].time * 30;
     const up = ladder === "ladder_up";
+    /* stepping onto / off the ladder he is still up to 0.7 m from it: reach for rails and rungs only as he closes in */
+    const near = 1 - THREE.MathUtils.smoothstep(Math.abs(driver.position.x - LADDER_X), 0.4, 0.62);
+    if (near <= 0) return;
     for (const side of ["R", "L"]) {
       const start = side === "R" ? (up ? 0 : 45) : (up ? 30 : 15);
       if (THREE.MathUtils.euclideanModulo(phase - start, 60) < 12) continue;
       const y = YB.bones["h" + side].getWorldPosition(V(0, 0, 0)).y;
-      handContact(side, V(LADDER_X, y, LADDER_Z + (side === "L" ? 0.13 : -0.13)), 1);
+      handContact(side, V(LADDER_X, y, LADDER_Z + (side === "L" ? 0.13 : -0.13)), near);
     }
     for (const [i, side] of ["R", "L"].entries()) {
       const start = up ? (side === "R" ? 45 : 15) : (side === "R" ? 0 : 30);
@@ -1831,7 +1839,7 @@ function poseContacts(ladder, holdingLever) {
       const y = YB.bones["f" + side].getWorldPosition(V(0, 0, 0)).y;
       const target = V(LADDER_X + 0.09, y, LADDER_Z + (side === "R" ? -0.10 : 0.10));
       const [upper, lower, foot] = workerFeet?.[i] ?? [legs[i], knees[i], knees[i].children.find((o) => o.isGroup)];
-      contactIK(upper, lower, foot, target, 1);
+      contactIK(upper, lower, foot, target, near);
     }
     return;
   }
@@ -1952,7 +1960,9 @@ function barriers() {
 }
 const go = walk;
 const nearFoot = () => driver.position.distanceTo(S.ladderFoot) < 0.3; // already standing at the ladder: no detour to the rear
-const climbSeq = () => [dyn(() => (nearFoot() ? [] : [go(S.rear), walk(S.ladderFoot)])), face(V(0, 0, -0.45)), walk(S.ladderMount, 0.6), walk(S.ladderTop, 0.75), walk(S.ladderExit, 0.5), walk(S.deck, 1.0), now_(() => { state.onTop = true; log("후면 사다리로 유조차 위에 오름"); })];
+/* already in the lane at the ladder (e.g. just hooked the lanyard there): step straight to the foot, no detour back to the rear */
+const nearLadderLane = () => driver.position.x > 6.4 && driver.position.y < 0.05 && driver.position.distanceTo(S.ladderFoot) < 1.2;
+const climbSeq = () => [dyn(() => (nearFoot() ? [] : nearLadderLane() ? [walk(S.ladderFoot)] : [go(S.rear), walk(S.ladderFoot)])), face(V(0, 0, -0.45)), walk(S.ladderMount, 0.6), walk(S.ladderTop, 0.75), walk(S.ladderExit, 0.5), walk(S.deck, 1.0), now_(() => { state.onTop = true; log("후면 사다리로 유조차 위에 오름"); })];
 const descendSeq = () => [walk(S.deck), walk(S.ladderExit, 0.8), face(V(-10, TOPY, -0.45)), walk(S.ladderTop, 0.5, true), walk(S.ladderMount, 0.75, true), walk(S.ladderFoot, 0.6, true), now_(() => { state.onTop = false; log("유조차에서 내려옴"); }),
   dyn(() => (state.clipped ? at(S.ladderFoot, HOOK_REST, () => A.clip(false), { action: "clip", up: true, clip: WORK_CLIPS.hook }) : [])), walk(S.rear)]; // unhook right at the ladder foot, then step back
 const down = () => dyn(() => (state.onTop ? descendSeq() : []));
@@ -2071,12 +2081,24 @@ function at(spot, target, fn, o = {}) {
       ...workAt(contact, fn, { ...o, clip })];
   })];
 }
+/* carry a movable part in the right hand: pick it up where it rests, walk, set it down at the other end.
+   The part's on/off state changes at its working end b (chock at the wheel, connector in the truck socket). */
+const CARRY = {
+  chock: { spot: () => S.chock, contact: chockContact, pick: { clip: WORK_CLIPS.pickup }, put: { clip: WORK_CLIPS.place } },
+  plug: { spot: () => S.plug, contact: plugContact, pick: { byHeight: true }, put: { byHeight: true } },
+};
+function carry(key, on, set) {
+  const t = T[key], c = CARRY[key], from = on ? "a" : "b", to = on ? "b" : "a";
+  return [
+    ...at(c.spot(), t[from], () => { t.held = true; if (from === "b") set(false); }, { action: key, ...c.pick, target: c.contact }),
+    ...at(c.spot(), t[to], () => { t.held = false; t.k = to === "b" ? 1 : 0; if (to === "b") set(true); render(); },
+      { action: key, ...c.put, target: () => t[to].clone() }),
+  ];
+}
 const B = { // one self-checking move per piece of work
   rod: () => dyn(() => (state.rod ? [] : [down(), ...at(S.rod, rodContact(S.rod), A.rod, { action: "rod", clip: WORK_CLIPS.rod })])),
-  chock: (on) => dyn(() => (T.chock.on === on ? [] : [down(), ...at(S.chock, on ? T.chock.a : T.chock.b, () => A.chock(on),
-    { action: "chock", clip: on ? WORK_CLIPS.place : WORK_CLIPS.pickup, target: chockContact })])),
-  plug: (on) => dyn(() => (T.plug.on === on ? [] : [down(), ...at(S.plug, on ? T.plug.b : T.plug.a, () => A.plug(on),
-    { action: "plug", byHeight: true, target: plugContact }), wait(0.8)])), /* let the coil settle before moving on */
+  chock: (on) => dyn(() => (T.chock.on === on ? [] : [down(), ...carry("chock", on, A.chock)])),
+  plug: (on) => dyn(() => (T.plug.on === on ? [] : [down(), ...carry("plug", on, A.plug), wait(0.8)])), /* let the coil settle before moving on */
   lc: () => dyn(() => [down(), ...at(S.lc, lowerButton, A.lc, { action: "lc", clip: WORK_CLIPS.button })]),
   valves: (on) => dyn(() => (state.valves === on ? [] : [down(), ...at(S.valves, valveHandle.position, () => A.valves(on),
     { action: "valves", byHeight: true })])),
@@ -2336,7 +2358,7 @@ function resetScene(m) {
   document.querySelector(`input[name="mode"][value="${m}"]`).checked = true;
   Object.assign(state, FRESH);
   $("band-off").checked = true; ui.vehicle.checked = false; ui.fault.checked = false;
-  for (const t of Object.values(T)) { t.on = false; t.k = 0; }
+  for (const t of Object.values(T)) { t.on = false; t.k = 0; t.held = false; }
   driver.position.copy(HOME); driver.rotation.y = Math.PI / 2; fp.yaw = driver.rotation.y; look.target = null;
   topOnly.visible = m === "top"; bottomOnly.visible = m === "bottom"; tTop.visible = m === "top"; tBot.visible = m === "bottom";
   resetDrive();
@@ -2544,8 +2566,8 @@ function doAct(target, fn, o = {}) {
 const ITEMS = [
   { id: "rod", meshes: () => [rodPole, rodBall], pos: () => ROD_TOP, avail: () => ({ label: "방전봉 터치 (정전기 해소)", run: () => doAct(rodContact(driver.position), A.rod, { action: "rod", clip: WORK_CLIPS.rod }) }) },
   { id: "chock", meshes: () => [chock], pos: () => chock.position, avail: () => (state.loading ? { label: "출하 중: 고임목을 뺄 수 없습니다", blocked: true }
-    : { label: T.chock.on ? "고임목 원위치" : "고임목 설치", run: () => doAct(chock.position.clone(), () => A.chock(!T.chock.on), { action: "chock", clip: T.chock.on ? WORK_CLIPS.pickup : WORK_CLIPS.place, target: chockContact }) }) },
-  { id: "plug", info: "plug", meshes: () => [plug, socket], pos: () => plug.position, avail: () => ({ label: T.plug.on ? "차량 접지 커넥터 분리" : "차량 접지 커넥터 연결", run: () => doAct(T.plug.on ? T.plug.a : T.plug.b, () => A.plug(!T.plug.on), { action: "plug", byHeight: true, target: plugContact }) }) },
+    : { label: T.chock.on ? "고임목 원위치" : "고임목 설치", run: () => { sfx.click(); queue.push(B.chock(!T.chock.on)); render(); } }) },
+  { id: "plug", info: "plug", meshes: () => [plug, socket], pos: () => plug.position, avail: () => ({ label: T.plug.on ? "차량 접지 커넥터 분리" : "차량 접지 커넥터 연결", run: () => { sfx.click(); queue.push(B.plug(!T.plug.on)); render(); } }) },
   { id: "lc", info: "lc", meshes: () => [lcBox], pos: () => LC_POS, avail: () => {
     const label = mode === "top" ? (state.lc ? null : "하부 LC: 출하 과정 시작")
       : state.loading ? "LC: 출하 정지" : state.loaded ? null : state.lc ? "LC: 물량 적재 시작" : "LC: 회차선택";
@@ -3413,12 +3435,14 @@ function frame(nowMs) {
   updateDrive(dt);
   moveDriver(dt);
   const { ladder, holdingLever } = poseDriver(dt);
-  for (const t of Object.values(T)) { const to = t.on ? 1 : 0; t.k = Math.max(0, Math.min(1, t.k + Math.sign(to - t.k) * dt / 0.7)); }
+  for (const t of Object.values(T)) { if (t.held) continue; const to = t.on ? 1 : 0; t.k = Math.max(0, Math.min(1, t.k + Math.sign(to - t.k) * dt / 0.7)); }
   chock.position.copy(posOf(T.chock));
   driver.updateMatrixWorld(true);
   updatePlug(); updateArm(); if (mode === "bottom") updateVapor();
   updateWorkerBones?.();
   poseContacts(ladder, holdingLever);
+  if (T.chock.held) chock.position.copy(posOf(T.chock)); /* follow this frame's hand, not last frame's */
+  if (T.plug.held) updatePlug();
   finishMotion();
   updateBand(); updateLanyard(); checkBreakaway(); checkLever(); updatePrompt(); updateCharge(dt); updateFx(dt); updateAim();
   if (state.loading && !state.paused) {
