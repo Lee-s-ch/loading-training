@@ -3,7 +3,12 @@ import math
 import os
 import sys
 sys.path.insert(0, os.path.dirname(__file__))
-from preview_model import B, Part, output
+from preview_model import B, Part, material, output
+
+preview2 = "--preview2" in sys.argv
+if preview2:
+    sys.argv.remove("--preview2")
+    material("dusty_cabinet_top", "a8aaa0", .89, .08)
 
 parts = []
 def part(name):
@@ -27,9 +32,22 @@ def foot(p,x,y,z,size):
 def cabinet(p,x,y,z,w,h,d,front):
     # Recess door into the case; the original display and telltales sit just outside.
     p.box((x,y,z-front*.012),(w,h,d-.024),"cabinet",.017)
+    if preview2 and p is not truck:
+        if "dusty_cabinet_top" not in p.slots:
+            p.slots.append("dusty_cabinet_top")
+        for f in p.bm.faces:
+            if all(abs(v.co.z-y-h/2)<.0001 and abs(v.co.x-x)<=w/2+.001 for v in f.verts):
+                f.material_index=p.slots.index("dusty_cabinet_top")
     face=z+front*d/2
     p.box((x,y,face-front*.014),(w-.018,h-.019,.02),"black")
     p.box((x,y,face-front*.006),(w-.028,h-.028,.012),"cabinet")
+    if preview2:
+        # Plate and screws occupy the jamb, clear of all active controls.
+        p.box((x-w*.30,y-h*.33,face+front*.005),(w*.21,h*.073,.007),"alloy",0)
+        p.box((x-w*.30,y-h*.33,face+front*.009),(w*.14,h*.020,.003),"blue",0)
+        for dx in (-.27*w,.24*w):
+            p.cyl((x+dx,y-h/2-.016,z),.023,.042,"black",n=6)
+            p.cyl((x+dx,y-h/2-.041,z),.015,.027,"zinc",n=8)
     for dy in (-.28*h,.28*h):
         p.cyl((x-w*.49,y+dy,z),.014,.072,"alloy")
     for dx in (-w*.43,w*.43):
@@ -71,6 +89,10 @@ for vertex in lc.bm.verts:
 for x in (1.23,1.37):
     floor.cyl((x,1.208,-3.1),.025,.045,"brass",n=8)
     floor.cyl((x,.73,-3.1),.014,.92,"steel")
+if preview2:
+    for a,b in [((-.8,1.06,-3.14),(-.8,.39,-3.14)),((-.8,.39,-3.14),(-.73,.32,-3.14)),
+                ((-.73,.32,-3.14),(1.24,.32,-3.14)),((1.24,.32,-3.14),(1.24,1.18,-3.14))]:
+        floor.tube(a,b,.019,"steel",n=8)
 floor.box((1.3,2.33,-3.106),(.76,.97,.04),"steel")
 floor.box((1.3,1.99,-3.15),(.06,.48,.04),"zinc")
 cabinet(floor,-.7,1.3,-3.1,.42,.42,.2,1)
@@ -133,6 +155,14 @@ for x in (-.75,-.4):
     valves.cyl((x,1,-1.25),.08,.22,"steel",2)
     bearing(valves,(x,1,-1.32),.092,2)
     valves.cyl((x,1.095,-1.31),.035,.08,"brass")
+if preview2:
+    # World 0.6 - local_x maps the underrun rail to x=.2..2.8.
+    # A dedicated manifold carries all six API adaptors in bottom mode.
+    ports.cyl((1.05,.95,-1.055),.105,2.84,"steel",0,n=16)
+    for x in (-.22,1.05,2.32):
+        ports.box((x,.91,-.83),(.085,.12,.49),"steel")
+    for x in (-.2,.3,.8,1.3,1.8,2.3):
+        ports.cyl((x,.95,-1.15),.072,.13,"steel",2)
 for x,y,z,r in [(x,.95,-1.25,.09) for x in (-.2,.3,.8,1.3,1.8,2.3)]:
     ports.cyl((x,y,z),r,.16,"zinc",2)
     bearing(ports,(x,y,z-.065),r*1.15,2)
@@ -150,6 +180,9 @@ for y in (-.055,.055):
     p.cyl((.016,y,0),.018,.012,"alloy",0,n=6)
 handle=part("valve_handle")
 handle.box((0,0,0),(.49,.043,.043),"red")
+if preview2:
+    handle.box((-.18,.022,.012),(.079,.004,.009),"alloy",0)
+    handle.box((.20,.016,-.020),(.051,.008,.005),"alloy",0)
 handle.cyl((0,0,0),.04,.065,"alloy",2)
 rack=part("rack_belt")
 for s in (-1,1):
@@ -200,6 +233,9 @@ for x in (-.10,.10):
 p=part("arm_lever")
 p.box((0,0,0),(.034,.31,.036),"alloy")
 p.box((0,.105,0),(.047,.13,.05),"red")
+if preview2:
+    p.box((.017,.166,0),(.008,.009,.029),"alloy",.002)
+    p.box((-.009,.13,-.025),(.018,.025,.002),"alloy",.001)
 for name,r,h,mat in [("earth_plug",.045,.14,"green"),("hose_coupling",.095,.2,"alloy"),
         ("vapour_coupling",.1,.16,"brass"),("breakaway_a",.04,.1,"black"),("breakaway_b",.04,.1,"green")]:
     p=part(name)
@@ -227,4 +263,4 @@ def stage(objs):
         o.rotation_euler.x=math.pi/2
         o.scale.z=length
 
-output(parts,(5.5,4.5,12),(1.2,2.8,-2),13,stage)
+output(parts,(5.5,4.5,12),(1.2,2.8,-2),13,stage,weather=preview2)

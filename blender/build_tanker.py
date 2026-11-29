@@ -4,7 +4,15 @@ import bpy, bmesh, math, os, sys
 from mathutils import Vector
 
 _here = os.path.dirname(os.path.abspath(__file__))
+preview2 = "--preview2" in sys.argv
+build_args = sys.argv[:]
+if preview2:
+    sys.argv = sys.argv[:sys.argv.index("--")]  # only build the bay context
 exec(open(os.path.join(_here, "build_bay.py"), encoding="utf-8").read())   # scene, materials, helpers, bay (context)
+
+if preview2:
+    sys.argv = build_args
+    args = sys.argv[sys.argv.index("--")+1:]
 
 EXPORT = "--export" in args   # web export: truck-local frame, one wheel template, no grounding box (the page keeps its own)
 TCOL = bpy.data.collections.new("tanker"); bpy.context.scene.collection.children.link(TCOL)
@@ -71,6 +79,12 @@ for k in range(0, 13):
 band_z = 2.42 - 0.943 * 0.42   # Blender z of the band's top edge
 tank = ring_mesh("tank", prof, lambda c: 1 if (c.z < band_z and X0 - 0.05 < c.x < X1 + 0.05) else 0)
 tank.data.materials.append(TM["tank"]); tank.data.materials.append(TM["band"])
+if preview2:
+    sys.path.insert(0, _here)
+    from build_tanker_finish import shell_finish
+    exec(compile(open(os.path.join(_here, "build_tanker_detail.py"), encoding="utf-8").read(), "build_tanker_detail.py", "exec"))
+    shell_finish(tank,X0,X1,HD,band_z)
+    TM["dust"] = pm("dry road film",0x534e46,.91)
 for x in (-4.0, -2.7, -1.4, -0.1, 1.2):                                     # bulkhead rings
     rg = ring_mesh("ring", [(x - 0.03, R + 0.004), (x - 0.015, R + 0.022), (x + 0.015, R + 0.022), (x + 0.03, R + 0.004)], lambda c: 0, seg=72)
     rg.data.materials.append(TM["steel"])
@@ -112,6 +126,8 @@ if not EXPORT:
 
 # ---------- wheels: tyres with rounded shoulders, alloy rims, hubs and nuts; curved fenders ----------
 def wheel(x, z):
+    if preview2:
+        return detailed_wheel(x, z)
     t = tcyl(0.5, 0.3, TM["tire"], (x, 0.52, z), axis="z", seg=48)
     bv = t.modifiers.new("bevel", "BEVEL"); bv.width = 0.09; bv.segments = 5; bv.limit_method = "ANGLE"
     for k in range(40):                                                           # tread blocks
@@ -121,6 +137,8 @@ def wheel(x, z):
     tcyl(0.32, 0.31, TM["rim"], (x, 0.52, z), axis="z", seg=40)
     tcyl(0.27, 0.02, TM["chassis"], (x, 0.52, z + s * 0.15), axis="z", seg=40)
     tcyl(0.13, 0.06, TM["rim"], (x, 0.52, z + s * 0.17), axis="z", seg=24)
+    if preview2:
+        tcyl(.285,.012,TM["dust"],(x,.52,z+s*.161),axis="z",seg=40)
     for k in range(10):
         a = 2 * math.pi * k / 10
         tcyl(0.018, 0.03, TM["chrome"], (x + 0.09 * math.cos(a), 0.52 + 0.09 * math.sin(a), z + s * 0.2), axis="z", seg=6)
@@ -140,11 +158,16 @@ for z in (-1.02, 1.02):                     # flat tandem fender over the three 
 tbox(0.2, 0.32, 2.36, TM["chassis"], (-5.78, 0.75, 0), bevel=0.03)
 tbox(0.02, 0.24, 2.2, TM["hazard"], (-5.89, 0.72, 0), bevel=0.0)
 for k in range(9):                                                              # red chevrons on the hazard board
-    tbox(0.022, 0.24, 0.1, TM["red"], (-5.892, 0.72, -1.0 + k * 0.25), bevel=0.0).rotation_euler.x = 0.6
-for z in (-0.85, 0.85):
+    tbox(0.022, 0.24, 0.1, (TM["stop"] if preview2 else TM["red"]), (-5.892, 0.72, -1.0 + k * 0.25), bevel=0.0).rotation_euler.x = 0.6
+for z in (() if preview2 else (-0.85, 0.85)):
     tbox(0.07, 0.18, 0.36, TM["red"], (-5.9, 0.98, z), bevel=0.02)
     tbox(0.07, 0.08, 0.12, TM["amber"], (-5.9, 0.98, z * 1.25), bevel=0.01)
 for z in (-1, 1): tbox(0.025, 0.5, 0.5, TM["plastic"], (-5.3, 0.45, z), bevel=0.005)
+if preview2:
+    for z in (-1,1):
+        for i in range(15):
+            h=.035+.07*(.5+.5*math.sin(i*31+z))
+            tbox(.003,h,.033,TM["dust"],(-5.314,.20+h/2,z+(i-7)*.032),bevel=0)
 LADDER_X = -5.62   # clear of the rear head (its surface reaches x -5.48 at the ladder's offset)
 for z in (-0.62, -0.28): tcyl(0.022, 2.95, TM["steel"], (LADDER_X, 2.3, z), seg=12)
 y = 1.0
@@ -165,36 +188,40 @@ def block(w, h, d, mat, pos, rake=0.0, taper=0.0, bevel=0.12, seg=5):
     for p in o.data.polygons: p.use_smooth = True
     return o
 CAB_Y0, CAB_H, RAKE = 0.925, 2.25, 0.28
-block(2.1, CAB_H, 2.44, TM["cab"], (3.9, CAB_Y0 + CAB_H / 2, 0), rake=RAKE, taper=0.04, bevel=0.16, seg=6)
-block(1.95, 0.42, 2.3, TM["cab"], (3.82, 3.38, 0), rake=0.35, taper=0.06, bevel=0.14)          # high roof
-def front_x(y): return 4.95 - RAKE * (y - CAB_Y0) / CAB_H
-tilt = math.atan2(RAKE, CAB_H)
-tbox(0.02, 1.07, 2.27, TM["plastic"], (front_x(2.52) + 0.002, 2.52, 0), rz=tilt, bevel=0.04)   # screen surround
-tbox(0.02, 0.95, 2.13, TM["glass"], (front_x(2.52) + 0.014, 2.52, 0), rz=tilt, bevel=0.05)     # windscreen
-for z in (0.45, -0.5): tcyl(0.012, 0.85, TM["plastic"], (front_x(2.1) + 0.03, 2.1, z), axis="z", seg=6)  # wipers lying along the screen foot
-tbox(0.03, 0.66, 1.62, TM["plastic"], (front_x(1.52) + 0.01, 1.52, 0), rz=tilt, bevel=0.05)    # grille
-for y in (1.3, 1.45, 1.6, 1.75): tbox(0.02, 0.035, 1.46, TM["chrome"], (front_x(y) + 0.03, y, 0), rz=tilt, bevel=0.006)
-tbox(2.12, 0.22, 2.47, TM["plastic"], (3.9, 1.02, 0), bevel=0.05)                               # dark lower trim
-tbox(0.3, 0.42, 2.44, TM["plastic"], (4.95, 0.78, 0), bevel=0.07)                               # bumper
-for z in (-1, 1):
-    tbox(0.1, 0.2, 0.5, TM["plastic"], (5.0, 1.12, z * 0.83), bevel=0.03)                       # headlamp housing
-    tbox(0.04, 0.14, 0.42, TM["head"], (5.05, 1.12, z * 0.83), bevel=0.02)
-    tbox(0.04, 0.08, 0.12, TM["amber"], (5.05, 1.12, z * 1.13), bevel=0.01)
-    tcyl(0.055, 0.04, TM["head"], (5.1, 0.72, z * 0.78), axis="x", seg=16)                     # fog lamp
-    tbox(1.05, 0.8, 0.02, TM["plastic"], (4.2, 2.55, z * 1.214), bevel=0.04)                    # side window frame
-    tbox(0.98, 0.72, 0.02, TM["glass"], (4.21, 2.56, z * 1.222), bevel=0.04)
-    tbox(0.012, 1.9, 0.006, TM["plastic"], (3.52, 2.1, z * 1.222), bevel=0.0)                  # door seam
-    tbox(0.18, 0.035, 0.03, TM["chrome"], (3.66, 2.02, z * 1.232), bevel=0.01)                  # handle
-    for yy in (0.6, 0.92): tbox(0.32, 0.04, 0.26, TM["steel"], (4.62, yy, z * 1.12), bevel=0.01)  # steps ahead of the wheel
-    for k in range(7):                                                                           # front wheel arch
-        a = math.radians(25 + 130 * k / 6)
-        tbox(0.27, 0.03, 0.36, TM["plastic"], (3.9 + 0.62 * math.cos(a), 0.52 + 0.62 * math.sin(a), z * 1.08), rz=a + math.pi / 2, bevel=0.0)
-    tbox(0.5, 1.5, 0.02, TM["cab"], (2.62, 2.35, z * 1.2), bevel=0.03)                          # cab-side air deflector
-    tcyl(0.015, 0.32, TM["plastic"], (4.8, 2.75, z * 1.36), axis="z", seg=8)                    # mirror arm
-    tbox(0.1, 0.5, 0.24, TM["plastic"], (4.76, 2.45, z * 1.56), bevel=0.03)                     # mirror housing
-    tbox(0.02, 0.44, 0.2, TM["glass"], (4.7, 2.45, z * 1.56), bevel=0.01)
-tbox(0.32, 0.06, 2.3, TM["plastic"], (front_x(3.12) + 0.12, 3.17, 0), bevel=0.02)               # sun visor
-for z in (-0.6, -0.3, 0.0, 0.3, 0.6): tbox(0.05, 0.04, 0.1, TM["amber"], (4.42, 3.56, z), bevel=0.01)  # roof marker lamps
+if preview2:
+    detailed_cab()
+    running_gear_and_fittings()
+else:
+    block(2.1, CAB_H, 2.44, TM["cab"], (3.9, CAB_Y0 + CAB_H / 2, 0), rake=RAKE, taper=0.04, bevel=0.16, seg=6)
+    block(1.95, 0.42, 2.3, TM["cab"], (3.82, 3.38, 0), rake=0.35, taper=0.06, bevel=0.14)          # high roof
+    def front_x(y): return 4.95 - RAKE * (y - CAB_Y0) / CAB_H
+    tilt = math.atan2(RAKE, CAB_H)
+    tbox(0.02, 1.07, 2.27, TM["plastic"], (front_x(2.52) + 0.002, 2.52, 0), rz=tilt, bevel=0.04)   # screen surround
+    tbox(0.02, 0.95, 2.13, TM["glass"], (front_x(2.52) + 0.014, 2.52, 0), rz=tilt, bevel=0.05)     # windscreen
+    for z in (0.45, -0.5): tcyl(0.012, 0.85, TM["plastic"], (front_x(2.1) + 0.03, 2.1, z), axis="z", seg=6)  # wipers lying along the screen foot
+    tbox(0.03, 0.66, 1.62, TM["plastic"], (front_x(1.52) + 0.01, 1.52, 0), rz=tilt, bevel=0.05)    # grille
+    for y in (1.3, 1.45, 1.6, 1.75): tbox(0.02, 0.035, 1.46, TM["chrome"], (front_x(y) + 0.03, y, 0), rz=tilt, bevel=0.006)
+    tbox(2.12, 0.22, 2.47, TM["plastic"], (3.9, 1.02, 0), bevel=0.05)                               # dark lower trim
+    tbox(0.3, 0.42, 2.44, TM["plastic"], (4.95, 0.78, 0), bevel=0.07)                               # bumper
+    for z in (-1, 1):
+        tbox(0.1, 0.2, 0.5, TM["plastic"], (5.0, 1.12, z * 0.83), bevel=0.03)                       # headlamp housing
+        tbox(0.04, 0.14, 0.42, TM["head"], (5.05, 1.12, z * 0.83), bevel=0.02)
+        tbox(0.04, 0.08, 0.12, TM["amber"], (5.05, 1.12, z * 1.13), bevel=0.01)
+        tcyl(0.055, 0.04, TM["head"], (5.1, 0.72, z * 0.78), axis="x", seg=16)                     # fog lamp
+        tbox(1.05, 0.8, 0.02, TM["plastic"], (4.2, 2.55, z * 1.214), bevel=0.04)                    # side window frame
+        tbox(0.98, 0.72, 0.02, TM["glass"], (4.21, 2.56, z * 1.222), bevel=0.04)
+        tbox(0.012, 1.9, 0.006, TM["plastic"], (3.52, 2.1, z * 1.222), bevel=0.0)                  # door seam
+        tbox(0.18, 0.035, 0.03, TM["chrome"], (3.66, 2.02, z * 1.232), bevel=0.01)                  # handle
+        for yy in (0.6, 0.92): tbox(0.32, 0.04, 0.26, TM["steel"], (4.62, yy, z * 1.12), bevel=0.01)  # steps ahead of the wheel
+        for k in range(7):                                                                           # front wheel arch
+            a = math.radians(25 + 130 * k / 6)
+            tbox(0.27, 0.03, 0.36, TM["plastic"], (3.9 + 0.62 * math.cos(a), 0.52 + 0.62 * math.sin(a), z * 1.08), rz=a + math.pi / 2, bevel=0.0)
+        tbox(0.5, 1.5, 0.02, TM["cab"], (2.62, 2.35, z * 1.2), bevel=0.03)                          # cab-side air deflector
+        tcyl(0.015, 0.32, TM["plastic"], (4.8, 2.75, z * 1.36), axis="z", seg=8)                    # mirror arm
+        tbox(0.1, 0.5, 0.24, TM["plastic"], (4.76, 2.45, z * 1.56), bevel=0.03)                     # mirror housing
+        tbox(0.02, 0.44, 0.2, TM["glass"], (4.7, 2.45, z * 1.56), bevel=0.01)
+    tbox(0.32, 0.06, 2.3, TM["plastic"], (front_x(3.12) + 0.12, 3.17, 0), bevel=0.02)               # sun visor
+    for z in (-0.6, -0.3, 0.0, 0.3, 0.6): tbox(0.05, 0.04, 0.1, TM["amber"], (4.42, 3.56, z), bevel=0.01)  # roof marker lamps
 # 위험물 board on the roof (black, yellow letters), as on Korean tank lorries
 tbox(0.05, 0.3, 1.1, TM["plastic"], (4.3, 3.78, 0), bevel=0.01)
 for z in (-0.45, 0.45): tbox(0.04, 0.2, 0.04, TM["plastic"], (4.3, 3.6, z), bevel=0.0)
@@ -214,6 +241,21 @@ if not EXPORT:
     for o in list(TCOL.objects): o.parent = root
 
 # ---------- shots ----------
+if "--quick-shot" in args:
+    out = os.path.abspath(args[args.index("--quick-shot")+1])
+    os.makedirs(out,exist_ok=True)
+    scn.render.engine = "CYCLES"
+    scn.cycles.samples = 3
+    scn.cycles.use_denoising = True
+    scn.render.resolution_x,scn.render.resolution_y = 960,540
+    COL.hide_render = True
+    CTX.hide_render = True
+    # Ground the vehicle in the render while retaining the HDR lighting.
+    bpy.ops.mesh.primitive_plane_add(size=2000, location=(0,0,0))
+    bpy.context.object.data.materials.append(pm("Studio floor",0x8b9092,.86))
+    shot("hero",(-10.4,4.4,10.8),(.2,1.85,0),out,fov=40)
+    shot("cab",(-8.4,2.8,4.9),(-3.2,1.95,0),out,fov=42)
+    shot("rear_deck",(10.8,6.2,-6.1),(3.2,2.15,0),out,fov=42)
 if "--shots" in args:
     out = args[args.index("--shots") + 1]; os.makedirs(out, exist_ok=True)
     r = scn.render; r.resolution_x, r.resolution_y = 1280, 720
@@ -258,7 +300,7 @@ if "--refs" in args:
 
 # ---------- web export: tanker_body (truck-local frame) + tanker_wheel (centred, hub facing +z) ----------
 if EXPORT:
-    path = args[args.index("--export") + 1]
+    path = os.path.abspath(args[args.index("--export") + 1])
     def merge(objs, name):
         bpy.ops.object.select_all(action="DESELECT")
         for o in objs: o.select_set(True)

@@ -12,16 +12,17 @@ bay = 6.6
 length = 13*bay + .6
 
 # Continuous folded sheet. Ribs drain down the crossfall, towards the east gutter.
+skin = Part("roof_skin") if "--preview2" in sys.argv else roof
 rows = []
 for i in range(289):
     for dz, rise in [(0, 0), (.055, .036), (.11, .036), (.165, 0)]:
         z = -length/2 + i*.3 + dz
         if z > length/2 + .0001:
             continue
-        rows.append([roof.bm.verts.new(B((x, 6.7-.035*(x+.5)+rise, z))) for x in (-7.6, 6.6)])
-roof.slots.append("zinc")
+        rows.append([skin.bm.verts.new(B((x, 6.7-.035*(x+.5)+rise, z))) for x in (-7.6, 6.6)])
+skin.slots.append("zinc")
 for l, r in zip(rows, rows[1:]):
-    roof.bm.faces.new([l[0], r[0], r[1], l[1]])
+    skin.bm.faces.new([l[0], r[0], r[1], l[1]])
 for x in (-7.55, 6.55):
     y = 6.7-.035*(x+.5)
     roof.box((x,y-.15,0),(.18,.035,length),"steel")
@@ -54,8 +55,8 @@ for k in range(-7,7):
         roof.box((x,6.13,z),(.035,.36,.035),"zinc")
 for x in (-4.5,-.5,3.5):
     for z in (-1.6,1.6):
-        roof.box((x,6.33,z),(1.24,.085,.42),"steel")
-        roof.box((x,6.278,z),(1.16,.03,.35),"lamp")
+        skin.box((x,6.33,z),(1.24,.085,.42),"steel")
+        skin.box((x,6.278,z),(1.16,.03,.35),"lamp")
 
 def board(part,x,y,z,w,h,east=False):
     size = (.04,h+.045,w+.045) if east else (w+.045,h+.045,.04)
@@ -111,30 +112,43 @@ for z in (-2*bay,3*bay):
             radius=lambda y: .17-(y-.05)*.215
             yard.tube((x,lo,z),(x,hi,z),radius(lo),mat,radius(hi),n=24)
 
-# Distant ridges retain the original silhouettes and muted vegetation palette.
-hills = Part("hills")
-for i, color in enumerate(("504e39","595741","605d43","50523b","645d46")):
-    material("ridge"+str(i),color,.98)
-    hills.slots.append("ridge"+str(i))
-for x,z,sx,sy,sz,seed in [(-95,-30,50,20,60,1),(-105,45,55,24,65,2),(-85,115,60,18,50,3),
-        (-80,-110,60,16,50,4),(-40,170,100,20,40,5),(-40,-170,100,18,40,6),(170,0,40,14,130,7)]:
-    rings=[]
-    for j in range(16):
-        lat=j*math.pi/32
-        ring=[]
-        for i in range(64):
-            a=i*math.tau/64
-            u,v=math.cos(lat)*math.cos(a),math.cos(lat)*math.sin(a)
-            n=.5*math.sin(6.3*u+3.9*v+seed)+.25*math.sin(14*u-12*v+seed)
-            ring.append(hills.bm.verts.new(B((x+sx*u*(1+.02*n),-1.5+sy*math.sin(lat)*(1+.08*n),z+sz*v*(1+.02*n)))))
-        rings.append(ring)
-    pole=hills.bm.verts.new(B((x,sy-1.5,z)))
-    for j,ring in enumerate(rings):
-        for i in range(64):
-            ni=(i+1)%64
-            verts=[ring[ni],ring[i],pole] if j==15 else [ring[ni],ring[i],rings[j+1][i],rings[j+1][ni]]
-            f=hills.bm.faces.new(verts)
-            f.material_index=int((math.sin(i*.23+seed+j*.18)+1)*2)
-            f.smooth=True
+if "--preview2" in sys.argv:
+    from build_terminal import wooded_horizon
+    hills = wooded_horizon()
+else:
+    # Distant ridges retain the original silhouettes and muted vegetation palette.
+    hills = Part("hills")
+    for i, color in enumerate(("504e39","595741","605d43","50523b","645d46")):
+        material("ridge"+str(i),color,.98)
+        hills.slots.append("ridge"+str(i))
+    for x,z,sx,sy,sz,seed in [(-95,-30,50,20,60,1),(-105,45,55,24,65,2),(-85,115,60,18,50,3),
+            (-80,-110,60,16,50,4),(-40,170,100,20,40,5),(-40,-170,100,18,40,6),(170,0,40,14,130,7)]:
+        rings=[]
+        for j in range(16):
+            lat=j*math.pi/32
+            ring=[]
+            for i in range(64):
+                a=i*math.tau/64
+                u,v=math.cos(lat)*math.cos(a),math.cos(lat)*math.sin(a)
+                n=.5*math.sin(6.3*u+3.9*v+seed)+.25*math.sin(14*u-12*v+seed)
+                ring.append(hills.bm.verts.new(B((x+sx*u*(1+.02*n),-1.5+sy*math.sin(lat)*(1+.08*n),z+sz*v*(1+.02*n)))))
+            rings.append(ring)
+        pole=hills.bm.verts.new(B((x,sy-1.5,z)))
+        for j,ring in enumerate(rings):
+            for i in range(64):
+                ni=(i+1)%64
+                verts=[ring[ni],ring[i],pole] if j==15 else [ring[ni],ring[i],rings[j+1][i],rings[j+1][ni]]
+                f=hills.bm.faces.new(verts)
+                f.material_index=int((math.sin(i*.23+seed+j*.18)+1)*2)
+                f.smooth=True
 
-output([roof,lite,yard,hills,ext], (24,13,24), (0,4,0), 50)
+parts = [roof,lite,yard,hills,ext]
+if "--preview2" in sys.argv:
+    sys.argv.remove("--preview2")
+    from build_terminal import terminal
+    parts.extend([skin,terminal(roof,yard,skin)])
+    def overview(objects):
+        objects["storage_tank"].location = B((-121,0,-48))
+    output(parts,(33,18,29),(-7,3,0),65,overview,weather=True)
+else:
+    output(parts, (24,13,24), (0,4,0), 50)

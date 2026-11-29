@@ -106,15 +106,29 @@ class Part:
         return o
 
 
-def output(parts, camera, target, width, stage=None):
+def output(parts, camera, target, width, stage=None, weather=False):
     parser = argparse.ArgumentParser()
     parser.add_argument('--export')
     parser.add_argument('--shots')
     args = parser.parse_args(sys.argv[sys.argv.index('--')+1:])
     objects = {p.name: p.object() for p in parts}
+    if weather:
+        # Corner colours retain sharp contact gradients across floor plates and fittings.
+        for name,obj in objects.items():
+            mesh = obj.data
+            layer = mesh.color_attributes.new(name="Patina",type="BYTE_COLOR",domain="CORNER")
+            for face in mesh.polygons:
+                underside = max(0,-face.normal.z)
+                for i in face.loop_indices:
+                    x,y,z = mesh.vertices[mesh.loops[i].vertex_index].co
+                    base = math.exp(-abs(z-.16)*3.8) if name in ("island_gear","canopy","neighbour") else 0
+                    streak = .5+.5*math.sin(x*27+y*19)
+                    grime = .13*underside + base*(.19+.19*streak)
+                    layer.data[i].color = (1-grime*.81,1-grime*.96,1-grime,1)
     if args.export:
         bpy.ops.export_scene.gltf(filepath=os.path.abspath(args.export), export_format='GLB',
             export_draco_mesh_compression_enable=True, export_draco_mesh_compression_level=7,
+            export_vertex_color="ACTIVE" if weather else "MATERIAL",
             export_draco_position_quantization=14, export_draco_normal_quantization=10)
     if args.shots:
         if stage:
