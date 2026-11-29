@@ -1133,7 +1133,7 @@ new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath("https://cdn.js
   };
   // The clip was made for a slim X Bot; with a jacket and vest on, its hanging arms stand off the body. Bring hanging
   // arms in a little (fades out as the arm lifts, so reaches and the ladder are untouched).
-  const ADDUCT = 0; /* was 0.13 for the slim body; on the broader workwear body it rolled the shoulders inward */ mapped.forEach((m, i) => { m.side = /^Left(Fore)?Arm$/.test(joints[i][0]) ? 1 : /^Right(Fore)?Arm$/.test(joints[i][0]) ? -1 : 0; });
+  const ADDUCT = 0.07; /* 0.13 rolled the shoulders inward on the workwear body; 0.07 after the upright rest pose (body1) brings the hands to the thighs without that */ mapped.forEach((m, i) => { m.side = /^Left(Fore)?Arm$/.test(joints[i][0]) ? 1 : /^Right(Fore)?Arm$/.test(joints[i][0]) ? -1 : 0; });
   // Twist: pointing a bone along its segment by the shortest turn leaves its roll to chance, so elbows (and knees)
   // rolled outward or differently left and right. Each limb also keeps its bend plane: the side the elbow/knee bends
   // to in the hand-built rig (shoulder-elbow-hand) is matched to the side it bends to on the body at rest (forearms
@@ -1509,9 +1509,11 @@ const flow = [];
 for (let i = 0; i < 12; i++) { const p = mesh(new THREE.SphereGeometry(0.035, 10, 8), M(0x8ce0b4, { emissive: 0x3fb07f, emissiveIntensity: 0.9 })); p.visible = false; flow.push(p); }
 
 // ---------- band line: outlet -> 2-wire coil -> breakaway connector -> band ----------
-const band = mesh(new THREE.TorusGeometry(0.068, 0.024, 10, 28), M(0x0a7a52, { roughness: 0.4, emissive: 0x0a7a52, emissiveIntensity: 0.25 }));
+/* flat wrist strap, axis = +y (the hand bone's axis): inner radius 41 mm over the worker's wrist (measured 36-39 mm), 6 mm thick, 24 mm wide */
+const BAND_R = 0.041, BAND_T = 0.006, BAND_W = 0.012;
+const band = mesh(new THREE.LatheGeometry([V(BAND_R, -BAND_W), V(BAND_R + BAND_T, -BAND_W), V(BAND_R + BAND_T, BAND_W), V(BAND_R, BAND_W), V(BAND_R, -BAND_W)].map((p) => new THREE.Vector2(p.x, p.y)), 32), M(0x0a7a52, { roughness: 0.4, emissive: 0x0a7a52, emissiveIntensity: 0.25, side: THREE.DoubleSide }));
 band.add(new THREE.Mesh(new THREE.SphereGeometry(0.1, 8, 6), new THREE.MeshBasicMaterial({ visible: false }))); // invisible pick target: the crosshair would slip through the ring
-const bypassBar = box(0.03, 0.16, 0.09, mat.steel, V(0.08, 0, 0), band); bypassBar.rotation.x = Math.PI / 2;
+const bypassBar = box(0.03, 0.09, 0.16, mat.steel, V(BAND_R + BAND_T + 0.012, 0, 0), band);
 const lineA = liveTube(mat.bandCable, 0.011, 6), lineB = liveTube(mat.bandCable, 0.011, 6);
 const line = { coil: null, key: "" };
 const connA = cyl(0.04, 0.1, M(0x222222), null, scene, 16);
@@ -1527,8 +1529,8 @@ function orientAlong(obj, curve, t) {
 const worn = () => state.band !== "off";
 function updateBand(force = false) {
   const md = MODES[mode], cut = state.band === "cut";
-  if (worn()) { if (band.parent !== wristL) { wristL.add(band); band.position.set(0, 0, 0); band.rotation.set(Math.PI / 2, 0, 0); } }
-  else if (band.parent !== scene) { scene.add(band); band.rotation.set(0, 0, 0); }
+  if (worn()) { if (band.parent !== wristL) { wristL.add(band); band.position.set(0, -0.015, 0); band.rotation.set(0, 0, 0); } }
+  else if (band.parent !== scene) { scene.add(band); band.rotation.set(Math.PI / 2, 0, 0); }
   if (!worn()) band.position.copy(md.hook).add(V(0, -0.06, 0));
   bypassBar.visible = state.band === "short";
   const end = worn() ? wristL.getWorldPosition(V(0, 0, 0)).add(V(0, 0.03, 0)) : md.hook.clone();
