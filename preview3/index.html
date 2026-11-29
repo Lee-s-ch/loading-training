@@ -1792,6 +1792,14 @@ function indexTip(hand) {
   // The worker exports three index bones. Extend the last phalanx to its tip.
   return hand.index.localToWorld(V(0, hand.index.position.length() * 0.85, 0));
 }
+// Where the visible right hand is (palm centre): the hand-built rig is hidden once the worker loads and its longer
+// arm puts its tip several centimetres away from the worker's hand.
+function rightPalm() {
+  const w = workerHands?.R;
+  if (!w) return arms.R.tip.getWorldPosition(V(0, 0, 0));
+  const wrist = w.hand.getWorldPosition(V(0, 0, 0));
+  return wrist.add(w.middle.getWorldPosition(V(0, 0, 0)).sub(wrist).setLength(0.09));
+}
 function handContact(side, target, weight, point = false) {
   const w = workerHands?.[side];
   if (w) {
@@ -2875,7 +2883,7 @@ function updateFx(dt) {
     fireLight.intensity = 5 + Math.sin(fx.clock * 23) * 1.2 + Math.random() * 1.5;
   }
   if (fx.spray) {
-    const sp = fx.spray, hand = arms.R.tip.getWorldPosition(V(0, 0, 0)), s = fx.fire.src;
+    const sp = fx.spray, hand = rightPalm(), s = fx.fire.src;
     const aim = V(s.x, (mode === "top" ? s.y : 0.06) + 0.3, mode === "top" ? s.z : s.z - 0.3), dir = aim.sub(hand);
     const n = emitN("powder", 220, dt);
     for (let k = 0; k < n; k++) powderPool.spawn(hand, dir.clone().multiplyScalar(rnd(1.6, 2.2)).add(V(rnd(-0.4, 0.4), rnd(-0.3, 0.4), rnd(-0.4, 0.4))), rnd(0.6, 1.1));
@@ -3029,7 +3037,7 @@ function startScenario(kind) {
 }
 function discharge() {
   state.reach = false;
-  const sp = scenSpots(), hand = arms.R.tip.getWorldPosition(V(0, 0, 0)), kv = body.kv, e = mJ(kv);
+  const sp = scenSpots(), hand = rightPalm(), kv = body.kv, e = mJ(kv);
   if (e > MIE_MJ) {
     sparkAt(hand, sp.spark);
     log("정전기 방전 → 유증기 점화", "w");
