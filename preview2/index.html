@@ -1114,7 +1114,30 @@ new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath("https://cdn.js
       bones.get(n).quaternion.copy(wRest.get(n)).multiply(dq.copy(r).invert().multiply(yb.quaternion)); } };
   // The clip was made for a slim X Bot; with a jacket and vest on, its hanging arms stand off the body. Bring hanging
   // arms in a little (fades out as the arm lifts, so reaches and the ladder are untouched).
-  const ADDUCT = 0.13; mapped.forEach((m, i) => { m.side = /^Left(Fore)?Arm$/.test(joints[i][0]) ? 1 : /^Right(Fore)?Arm$/.test(joints[i][0]) ? -1 : 0; });
+  const ADDUCT = 0; /* was 0.13 for the slim body; on the broader workwear body it rolled the shoulders inward */ mapped.forEach((m, i) => { m.side = /^Left(Fore)?Arm$/.test(joints[i][0]) ? 1 : /^Right(Fore)?Arm$/.test(joints[i][0]) ? -1 : 0; });
+  // Twist: pointing a bone along its segment by the shortest turn leaves its roll to chance, so elbows (and knees)
+  // rolled outward or differently left and right. Each limb also keeps its bend plane: the side the elbow/knee bends
+  // to in the hand-built rig (shoulder-elbow-hand) is matched to the side it bends to on the body at rest (forearms
+  // fold forward, shins fold back). A nearly straight limb has no bend plane, so it falls back to the shortest turn.
+  const CHAIN = { RightArm: ["R", 1], RightForeArm: ["R", 1], LeftArm: ["L", 1], LeftForeArm: ["L", 1],
+    RightUpLeg: [0, -1], RightLeg: [0, -1], LeftUpLeg: [1, -1], LeftLeg: [1, -1] };
+  mapped.forEach((m, i) => { const c = CHAIN[joints[i][0]]; if (!c || !m.dir) return;
+    m.chain = typeof c[0] === "string" ? [arms[c[0]].sh, arms[c[0]].el, arms[c[0]].tip] : [legs[c[0]], knees[c[0]], ankle(c[0])];
+    m.upper = /(Arm|UpLeg)$/.test(joints[i][0]) && !/Fore/.test(joints[i][0]);
+    m.restLocal = m.bone.quaternion.clone(); m.dirLocal = m.dir.clone().applyQuaternion(m.rest.clone().invert());
+    // the hinge runs across the body (elbows fold forward, knees back); the bones' own axes sit diagonally on this rig
+    const n = m.dir.clone().cross(new THREE.Vector3(0, 0, c[1])); n.sub(m.dir.clone().multiplyScalar(n.dot(m.dir))).normalize();
+    m.restInv = new THREE.Matrix4().makeBasis(m.dir, n, m.dir.clone().cross(n)).transpose(); }); // a rotation: its inverse is its transpose
+  const ca = new THREE.Vector3(), cb = new THREE.Vector3(), cc = new THREE.Vector3(), bn = new THREE.Vector3(), bx = new THREE.Vector3();
+  const basis = new THREE.Matrix4(), full = new THREE.Quaternion();
+  const bendAt = (m, dir) => { // turn that sends the rest bone direction to `dir` with the bend plane kept; null if the limb is straight
+    m.chain[0].getWorldPosition(ca); m.chain[1].getWorldPosition(cb); m.chain[2].getWorldPosition(cc);
+    cc.sub(cb).applyQuaternion(rigQ); cb.sub(ca).applyQuaternion(rigQ);
+    bn.crossVectors(cb.normalize(), cc.normalize()); const len = bn.length(); if (len < 0.02) return 0;
+    if (m.side) bn.applyAxisAngle(fwd, -m.side * ADDUCT * Math.max(0, -dir.y) ** 2);
+    bn.sub(bx.copy(dir).multiplyScalar(bn.dot(dir))).normalize();
+    basis.makeBasis(dir, bn, bx.crossVectors(dir, bn)).multiply(m.restInv);
+    full.setFromRotationMatrix(basis); return Math.min(1, (len - 0.02) / 0.2); };
   updateWorkerBones = () => {
     // Work in rig space; parent-first order lets each child see its parent's newly posed orientation.
     rig.getWorldQuaternion(rigQ).invert();
@@ -1124,7 +1147,16 @@ new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath("https://cdn.js
         m.joint.getWorldPosition(pa); m.aim.getWorldPosition(pb);
         pb.sub(pa).applyQuaternion(rigQ).normalize();
         if (m.side) { const w = Math.max(0, -pb.y) ** 2; pb.applyAxisAngle(fwd, -m.side * ADDUCT * w); }
-        target.copy(swing.setFromUnitVectors(m.dir, pb)).multiply(m.rest);
+        if (m.chain && !m.upper) { // forearm / shin: keep the roll the upper bone gave it (hand and foot stay as at rest
+          // relative to the limb) and only fold it from there to the segment's direction
+          m.bone.parent.getWorldQuaternion(parent).premultiply(rigQ);
+          target.copy(parent).multiply(m.restLocal);
+          swing.setFromUnitVectors(pa.copy(m.dirLocal).applyQuaternion(target), pb); target.premultiply(swing);
+        } else {
+          swing.setFromUnitVectors(m.dir, pb);
+          const w = m.chain ? bendAt(m, pb) : 0; if (w > 0) swing.slerp(full, w);
+          target.copy(swing).multiply(m.rest);
+        }
       } else target.copy(rigQ).multiply(m.joint.getWorldQuaternion(parent)).multiply(m.offset);
       m.bone.parent.getWorldQuaternion(parent).premultiply(rigQ);
       m.bone.quaternion.copy(parent.invert().multiply(target));
