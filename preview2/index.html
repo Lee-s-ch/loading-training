@@ -859,8 +859,8 @@ new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath("https://cdn.js
   const body = g.scene.getObjectByName("tanker_body"), wheel = g.scene.getObjectByName("tanker_wheel");
   if (!body || !wheel) return;
   for (const o of [body, wheel]) o.traverse((m) => { if (m.isMesh) m.castShadow = m.receiveShadow = true; });
-  body.traverse((m) => { const x = m.material; if (m.isMesh && x?.name === "White coated steel" && x.metalness > 0) { // LOOK: painted steel is a dielectric: metal reflected the blue sky and turned the white paint grey-blue
-    x.metalnessMap = null; x.metalness = 0; x.clearcoat = 1; x.clearcoatRoughness = 0.08; x.needsUpdate = true; } });
+  body.traverse((m) => { const x = m.material; if (m.isMesh && x?.name === "White coated steel") { // LOOK: painted steel is a dielectric: metal reflected the blue sky and turned the white paint grey-blue
+    x.metalnessMap = null; x.metalness = 0; x.clearcoat = 0.5; x.clearcoatRoughness = 0.22; x.roughness = Math.max(x.roughness, 0.4); /* LOOK: a mirror-sharp coat blew out to white at eye level */ x.needsUpdate = true; } });
   for (const c of [...truck.children]) {
     if (c.isGroup) { c.children.forEach((m) => (m.visible = false)); const w = wheel.clone(); if (c.position.z < 0) w.rotation.y = Math.PI; c.add(w); }
     else if (ladderMeshes.includes(c)) hideSurface(c);
@@ -3006,7 +3006,6 @@ composer.addPass(new ShaderPass({ // colour finish: a little more saturation and
   vertexShader: "varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }",
   fragmentShader: "uniform sampler2D tDiffuse; uniform float sat, con, vig; uniform vec3 wb; varying vec2 vUv; void main(){ vec4 c = texture2D(tDiffuse, vUv); c.rgb *= wb;float l = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722)); c.rgb = mix(vec3(l), c.rgb, sat); c.rgb = (c.rgb - 0.5) * con + 0.5; vec2 d = vUv - 0.5; c.rgb *= 1.0 - vig * dot(d, d) * 1.6; gl_FragColor = c; }",
 }));
-window.__look = { scene, renderer, sun, composer, THREE, camera, controls, hemi: scene.children.find((o) => o.isHemisphereLight), grade: composer.passes.at(-1) }; // TEMP tuning hook
 let lastWH = ""; // resizing a canvas wipes it, so only resize when the size really changed
 function resize() { const w = stage.clientWidth, h = stage.clientHeight; if (lastWH === w + "x" + h) return; lastWH = w + "x" + h; composer?.setSize(w, h);
   ZS = Math.max(1, Math.min(2, Math.min(w / 1000, h / 600))); rootS.setProperty("--zs", ZS.toFixed(3)); renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); }
