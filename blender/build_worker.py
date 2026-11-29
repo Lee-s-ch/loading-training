@@ -1,4 +1,4 @@
-﻿"""Build the MPFB operator in metres. Use -- --shots DIRECTORY and/or --export FILE.glb."""
+"""Build the MPFB operator in metres. Use -- --shots DIRECTORY and/or --export FILE.glb."""
 import argparse
 import importlib
 import math
@@ -65,6 +65,26 @@ def human():
     brows = fit("eyebrows", "eyebrow004")
     lashes = fit("eyelashes", "eyelashes01")
     hair = fit("hair", "short04")
+    # Fit the same garment with MPFB's stockier build. Transfer only the
+    # upper-body fit so the approved head, hands and lower body keep their shape.
+    macro.update(muscle=.77, weight=.66)
+    stock = HumanService.create_human(macro_detail_dict=macro, scale=.108)
+    shirt = HumanService.add_mhclo_asset(asset("clothes", "male_casualsuit01.mhclo"),
+        stock, asset_type="clothes", subdiv_levels=0, material_type="NONE", import_subrig=False)
+    rest_mesh(shirt)
+    rest_mesh(suit)
+    assert len(shirt.data.vertices)==len(suit.data.vertices)
+    for v, fitted in zip(suit.data.vertices, shirt.data.vertices):
+        x,y,z=v.co
+        blend=np.interp(z,(1.0,1.12),(0,1))*np.interp(abs(x),(.33,.41),(1,0))
+        v.co += (fitted.co-v.co)*blend
+        shoulder=np.interp(z,(1.04,1.34),(0,1))*np.interp(abs(x),(.05,.16,.34,.41),(0,1,1,0))
+        v.co.x += math.copysign(.015*shoulder,x)
+        v.co.z += .010*shoulder
+        chest=np.interp(z,(1.00,1.22,1.39,1.48),(0,1,1,0))*np.interp(abs(x),(.14,.23),(1,0))
+        v.co.y += math.copysign(.011*chest,y)
+    bpy.data.objects.remove(shirt,do_unlink=True)
+    bpy.data.objects.remove(stock,do_unlink=True)
     return rig, body, suit, eyes, brows, lashes, hair
 
 
@@ -262,7 +282,7 @@ def skin_from_suit(obj, rig, suit, tree, triangles):
                         continue
                     weights[name] = weights.get(name, 0) + max(0,w) * g.weight
         top = sorted(weights.items(), key=lambda item:-item[1])[:4]
-        if not top:
+        if not top or sum(w for _,w in top)<=1e-9:
             top = [(PREFIX+("Spine2" if v.co.z>1.25 else "Hips"),1)]
         total = sum(w for _,w in top)
         for name,w in top:
@@ -275,7 +295,7 @@ def skin_from_suit(obj, rig, suit, tree, triangles):
 def fit_equipment(rig, suit, old_parts):
     tree, triangles = surface(suit)
     equipment = []
-    for name in ("gear_vest","gear_harness","gear_legloop_L","gear_legloop_R"):
+    for name in ("gear_harness","gear_legloop_L","gear_legloop_R"):
         src = old_parts[name]
         src.name = "comparison_" + name
         obj = bpy.data.objects.new(name, src.data.copy())
@@ -330,24 +350,6 @@ def fit_equipment(rig, suit, old_parts):
                 clearance = offset.length-ref
                 radius = (hit-center).length + max(0,clearance) + .006
                 v.co = center + direction*radius
-        if name=="gear_vest":
-            # Reseat both reflective bands on the finished, triangulated shell.
-            pts=[v.co for v in obj.data.vertices]
-            base=[tuple(f.vertices) for f in obj.data.polygons if obj.data.materials[f.material_index]==gear.M["vest"]]
-            tape_support=BVHTree.FromPolygons(pts,base)
-            for f in obj.data.polygons:
-                mat=obj.data.materials[f.material_index]
-                if mat not in (gear.M["tape"],gear.M["tape_edge"]):
-                    continue
-                for i in f.vertices:
-                    v=obj.data.vertices[i]
-                    if v.co.z>1.30:
-                        continue
-                    d=Vector((v.co.x,v.co.y,0)).normalized()
-                    hit=tape_support.ray_cast(v.co+d*.09,-d,.20)[0]
-                    if hit:
-                        dist=.003 if mat==gear.M["tape"] else .004
-                        v.co=hit+d*dist
         obj.data.update()
         skin_from_suit(obj,rig,suit,tree,triangles)
         equipment.append(obj)
@@ -384,7 +386,7 @@ def seat_shoulders(rig, suit, equipment, old_parts):
         pad=np.pad(offsets,1,mode="edge")
         offsets=(4*offsets+pad[1:-1,:-2]+pad[1:-1,2:]+pad[:-2,1:-1]+pad[2:,1:-1])/8
     transforms={b.name:b.matrix @ b.bone.matrix_local.inverted() for b in rig.pose.bones}
-    for obj in equipment[:2]:
+    for obj in equipment[:1]:
         original=old_parts[obj.name]
         posed=[v.co.copy() for v in obj.evaluated_get(graph).data.vertices]
         for v in obj.data.vertices:
@@ -394,7 +396,7 @@ def seat_shoulders(rig, suit, equipment, old_parts):
             angle=math.atan2(max(0,q.z-1.30),-q.y)
             delta=np.interp(q.x,widths,[np.interp(angle,angles,row) for row in offsets])
             axis=Vector((0,-math.cos(angle),math.sin(angle)))
-            clearance = .009 if obj.name=="gear_harness" else .002
+            clearance = .009
             target=q+axis*(delta+clearance)
             amount=np.interp(q.z,(1.255,1.34),(0,1))
             # Invert linear-blend skinning once to store this fit in rest space.
@@ -409,24 +411,12 @@ def seat_shoulders(rig, suit, equipment, old_parts):
         b.matrix_basis=Matrix.Identity(4)
     bpy.context.view_layer.update()
 
-def finish_trim(vest,harness):
-    points=[v.co.copy() for v in vest.data.vertices]
-    base=[tuple(f.vertices) for f in vest.data.polygons if vest.data.materials[f.material_index]==gear.M["vest"]]
-    support=BVHTree.FromPolygons(points,base)
-    idx={i for f in vest.data.polygons if vest.data.materials[f.material_index]==gear.M["tape"]
-         for i in f.vertices if points[i].z>1.31}
-    for i in idx:
-        p=points[i]
-        radial=Vector((0,p.y,max(0,p.z-1.32))).normalized()
-        hit=support.ray_cast(p+radial*.045,-radial,.085)[0]
-        if hit:
-            vest.data.vertices[i].co=hit+radial*.0035
+def finish_trim(harness):
     # The dorsal ring stands proud of its mounting plate.
     ring={i for f in harness.data.polygons if harness.data.materials[f.material_index]==gear.M["metal"]
           for i in f.vertices if harness.data.vertices[i].co.z>1.30 and harness.data.vertices[i].co.y>0}
     for i in ring:
         harness.data.vertices[i].co.y+=.012
-    vest.data.update()
     harness.data.update()
 
 def headgear(body, rig):
@@ -518,9 +508,10 @@ def build_worker():
     rig.name = "worker_rig"
     pieces = dress(rig, body, suit, *features)
     old, parts = driver.build_driver()
+    parts["gear_vest"].name="comparison_gear_vest"
     equipment = fit_equipment(rig,suit,parts)
     seat_shoulders(rig,suit,equipment,parts)
-    finish_trim(*equipment[:2])
+    finish_trim(equipment[0])
     pieces += equipment
     for s, suffix, side in ((1,"L","Left"),(-1,"R","Right")):
         src = parts["drv_boot_"+suffix]
@@ -536,6 +527,41 @@ def build_worker():
         bind(boot,rig,side+"Foot")
         pieces.append(boot)
     pieces.append(headgear(body,rig))
+    jacket = suit
+    # Select the trunk before lowering the sleeves; a hanging sleeve would
+    # otherwise be the first surface found by a side ray.
+    jacket.data.calc_loop_triangles()
+    trunk = [tuple(t.vertices) for t in jacket.data.loop_triangles
+             if all(abs(jacket.data.vertices[i].co.x)<.228 and
+                    jacket.data.vertices[i].co.z>.90 for i in t.vertices)]
+    bake_standing_rest(rig, pieces)
+    # Move the relaxed sleeve and its pivots together. Translate each glove
+    # rigidly above its cuff; the original finger lengths and pose are preserved.
+    for side,sign in (("Left",1),("Right",-1)):
+        arm,elbow,hand=[rig.data.bones[PREFIX+side+k].head_local.z for k in ("Arm","ForeArm","Hand")]
+        def shift(z):
+            return float(np.interp(z,(hand+.04,elbow,arm),(.032,1.195-elbow,0)))
+        for obj in (jacket,bpy.data.objects["worker_body"]):
+            groups={g.index for g in obj.vertex_groups if g.name.startswith(PREFIX+side)
+                    and any(k in g.name for k in ("Arm","Hand"))}
+            for v in obj.data.vertices:
+                w=min(1,sum(g.weight for g in v.groups if g.group in groups))
+                v.co.z+=w*shift(v.co.z)
+                v.co.x+=sign*.008*w
+        activate(rig)
+        bpy.ops.object.mode_set(mode="EDIT")
+        root=rig.data.edit_bones[PREFIX+side+"Arm"]
+        bones=[root,*root.children_recursive]
+        positions=[(b,b.head.copy(),b.tail.copy()) for b in bones]
+        for bone,h,t in positions:
+            bone.head=h+Vector((sign*.008,0,shift(h.z)))
+            bone.tail=t+Vector((sign*.008,0,shift(t.z)))
+        bpy.ops.object.mode_set(mode="OBJECT")
+    from worker_vest import tailor
+    vest=tailor(rig,jacket,trunk,bpy.data.objects["gear_harness"],gear,skin_from_suit)
+    pieces.append(vest)
+    for n in ("Hips","LeftUpLeg","LeftLeg","LeftFoot","LeftArm","LeftForeArm","Head"):
+        print("STANDING JOINT",n,tuple(rig.data.bones[PREFIX+n].head_local),flush=True)
     count = 0
     for obj in pieces:
         obj.data.calc_loop_triangles()
@@ -549,8 +575,6 @@ def build_worker():
     print("TOTAL",count,flush=True)
     if count>40000:
         raise ValueError("Worker exceeds mobile triangle budget")
-    for n in ("Hips","LeftUpLeg","LeftLeg","LeftFoot","LeftArm","LeftForeArm","Head"):
-        print("JOINT",n,rig.data.bones[PREFIX+n].head_local.z)
     for img in bpy.data.images:
         if img.users:
             print("TEXTURE",img.name,tuple(img.size))
@@ -618,6 +642,7 @@ def render(out, rig, old, only=None, draft=False):
     for name, direction, target, height, size in [
         ("compare",(.52,.16,1),(0,.89,0),1.99,(1000,880)),
         ("front",(0,.07,1),(0,.89,0),1.98,(640,900)),
+        ("three_quarter",(.74,.07,1),(0,.89,0),1.98,(640,900)),
         ("back",(0,.07,-1),(0,.89,0),1.98,(640,900)),
         ("side",(1,.07,0),(0,.89,0),1.98,(640,900)),
         ("pose",(-1.14,.14,1),(0,.89,.04),2.04,(760,900)),
@@ -629,7 +654,13 @@ def render(out, rig, old, only=None, draft=False):
         offset = gear.B(1,0,-.52).normalized()*.42
         old.location = -offset
         rig.location = offset if compare else (0,0,0)
-        pose_worker(rig,name)
+        if name in ("face","pose"):
+            pose_worker(rig,name)
+        else:
+            for bone in rig.pose.bones:
+                bone.matrix_basis=Matrix.Identity(4)
+        for part in ("gear_harness","gear_legloop_L","gear_legloop_R"):
+            bpy.data.objects[part].hide_render=name in ("front","three_quarter")
         scn.cycles.samples = 4 if draft else (36 if name=="face" else 20)
         cam.location = gear.B(*target)+gear.B(*direction).normalized()*5
         cam.rotation_euler = (-gear.B(*direction)).to_track_quat("-Z","Y").to_euler()
@@ -653,20 +684,10 @@ if __name__=="__main__":
     if args.shots:
         render(args.shots.resolve(), rig, old, args.only, args.draft)
     if args.export:
-        bake_standing_rest(rig, pieces)
+        rig.location=(0,0,0)
+        for bone in rig.pose.bones:
+            bone.matrix_basis=Matrix.Identity(4)
+        for obj in pieces:
+            obj.hide_render=False
+        bpy.context.view_layer.update()
         export_worker(args.export.resolve(), rig, pieces)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
