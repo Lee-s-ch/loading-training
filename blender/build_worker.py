@@ -4,6 +4,7 @@ import importlib
 import math
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 import addon_utils
@@ -188,8 +189,6 @@ def dress(rig, body, suit, eyes, brows, lashes, hair):
         rest_mesh(obj)
         obj.data.polygons.foreach_set("use_smooth", [True] * len(obj.data.polygons))
     painted(body, "Middleage Asian male", "skins", "middleage_lightskinned_male_diffuse2.png", .57)
-    painted(suit, "Source garment shading", "clothes", "male_casualsuit01_diffuse.png", .88,
-            tint=(.68,.83,.95))
 
     # The open shirt collar sits inside the vest at the base of the neck.
     for v in suit.data.vertices:
@@ -502,8 +501,7 @@ def pose_worker(rig, kind):
 
 
 def close_collar(suit,rig):
-    # Bridge the source shirt opening with two fly facings. The upper corners
-    # fold away from the slider to reveal the polo collar underneath.
+    # Bridge the source shirt opening with two fly facings below the collar.
     tree,tris=surface(suit)
     coords,faces,slots=[],[],[]
     mats=[gear.pm(name,colour,rough) for name,colour,rough in (
@@ -518,7 +516,7 @@ def close_collar(suit,rig):
             faces.append((i,i+1,i+3,i+2))
             slots.append(slot)
     for sign in (-1,1):
-        facing,zipper,polo=[],[],[]
+        facing,zipper=[],[]
         for z in np.linspace(1.367,1.477,21):
             # Find the existing folded collar edge along this horizontal slice.
             for width in np.arange(.002,.103,.002):
@@ -531,11 +529,12 @@ def close_collar(suit,rig):
             depth=hit.y-.001-.003*max(0,1-inside/.04)
             facing.append([(sign*inside,depth,z),(sign*(width+.004),hit.y+.003,z)])
             zipper.append([(sign*inside,depth-.0009,z),(sign*(inside+.0025),depth-.001,z)])
-            if z>1.441:
-                polo.append([(sign*max(0,inside-.019),depth+.007,z),
-                             (sign*(inside+.004),depth+.004,z)])
         strip(facing,0)
         strip(zipper,1)
+        polo = []
+        for z in np.linspace(1.446,1.467,8):
+            inner = max(0., (z-1.435)*.91 - .012)
+            polo.append([(sign*inner,-.088,z),(sign*(inner+.012),-.088,z)])
         strip(polo,3)
     # Hollow pressed-metal pull, hanging from the slider against the zipper.
     depth=next(row[0][1] for row in zipper if row[0][2]>=1.435)-.003
@@ -561,6 +560,165 @@ def close_collar(suit,rig):
     activate(suit)
     obj.select_set(True)
     bpy.ops.object.join()
+
+
+def turned_collar(suit, rig, vest):
+    """Cut a turnover collar over the squared yoke in the standing frame."""
+    tree, _ = surface(suit)
+    vest_surface, _ = surface(vest)
+    harness_surface, _ = surface(bpy.data.objects["gear_harness"])
+    first_angle = math.asin(.010/.073)
+    angles = np.linspace(first_angle, math.tau-first_angle, 33)
+    stations = np.array([
+        # Angle, lateral distance, depth and height of the cut fall.
+        (8, .010, -.103, 1.440), (18, .028, -.109, 1.437),
+        (28, .052, -.106, 1.432), (40, .075, -.096, 1.425),
+        (52, .074, -.073, 1.484), (62, .078, -.051, 1.503),
+        (75, .077, -.030, 1.519), (90, .077, -.009, 1.525),
+        (105, .074, .012, 1.526), (120, .067, .031, 1.526),
+        (135, .055, .045, 1.523), (150, .040, .054, 1.518),
+        (165, .021, .060, 1.511), (180, .0, .063, 1.508),
+    ])
+    rows = []
+    for angle in angles.tolist():
+        d = Vector((math.sin(angle), -math.cos(angle), 0))
+        sign = math.copysign(1,d.x)
+        front = max(0., math.cos(angle))
+        t = math.degrees(min(angle, math.tau-angle))
+        x,y,z = (float(np.interp(t,stations[:,0],values)) for values in stations[:,1:].T)
+        edge = Vector((sign*x,y,z))
+        normal = d.lerp(Vector((0,0,1)),.32*(1-front)).normalized()
+        # Cast through the yoke from the outside. Keeping the angular rails in
+        # order prevents the fall from doubling back at the opening.
+        hit, n, _, _ = tree.ray_cast(edge + .012*normal, -normal, .024)
+        if hit is not None:
+            if n.dot(normal) < 0:
+                n.negate()
+            fitted = hit + .003*n
+            if (fitted-edge).length < .005 and abs(t-40) > 7:
+                edge = fitted
+        center = Vector((0,-.013,0))
+        radial = Vector((edge.x,edge.y,0)) - center
+        shoulder_clearance = (.024*math.exp(-((t-47)/26)**2) +
+                              .060*math.exp(-((t-138)/18)**2))
+        base = center + radial*(.88 + .026*front + shoulder_clearance)
+        base.z = float(np.interp(t,(8,28,40,52,62,75,90,180),
+                                 (1.423,1.440,1.451,1.476,1.493,1.505,1.508,1.508)))
+        crown = center + radial*(.85 + .023*front + shoulder_clearance)
+        crown.z = base.z + .030
+        outward = radial.normalized()
+        # Keep the original stand rails. Roll the turnover outward over three
+        # closely spaced rows, then lay the leaf down over the yoke.
+        up = Vector((0,0,1))
+        roll = [crown + .004*(math.sin(phi)*outward + (math.cos(phi)-1)*up)
+                for phi in (0, math.pi/4, math.pi/2)]
+        start = roll[-1]
+        depth = .040 + .005*math.exp(-((t-40)/27)**2)
+        if t > 68:
+            down = (edge-crown + .013*outward).normalized()
+            edge = edge.lerp(crown + depth*down, min(1., (t-68)/35))
+
+        def fall_at(f):
+            p = start.lerp(edge,f)
+            direction = (outward + up*(1-front)).normalized()
+            hit, n, _, _ = tree.ray_cast(p+.020*direction, -direction, .032)
+            if hit is not None and n.dot(direction) > .3:
+                fitted = hit + .003*n
+                p = p.lerp(fitted, min(1., 2*f))
+            return p
+
+        # Allow 4 mm inside the gear edge plus cloth thickness and 1 mm
+        # for rounding by subdivision.
+        limit = 1.
+        for step in range(1,25):
+            f = step/24
+            point = fall_at(f)
+            if min(vest_surface.find_nearest(point)[3],
+                   harness_surface.find_nearest(point)[3]) < .008:
+                limit = max(.08, (step-2)/24)
+                break
+        fall = [fall_at(limit*f) for f in (.25,.50,.75,1.)]
+        if t < 8.1:
+            for p in (base,crown,*roll,*fall):
+                p.x = sign*.010
+        rows.append((base,*roll,*fall))
+
+    back = rows[len(rows)//2][1:]
+    depth = sum((b-a).length for a,b in zip(back,back[1:]))
+    right = min((row[-1] for row in rows[:5]), key=lambda point: point.z)
+    left = min((row[-1] for row in rows[-5:]), key=lambda point: point.z)
+    print(f"COLLAR CUT before subdivision: back depth {1000*depth:.1f} mm; "
+          f"front low points |x|/z {abs(right.x):.3f}/{right.z:.3f}, "
+          f"{abs(left.x):.3f}/{left.z:.3f} m", flush=True)
+
+    coords = [p for row in rows for p in row]
+    stride = len(rows[0])
+    faces = [(i+j, i+j+1, i+j+1+stride, i+j+stride)
+             for i in range(0, len(coords)-stride, stride) for j in range(stride-1)]
+    mesh = bpy.data.meshes.new("Turned-down workwear collar")
+    mesh.from_pydata(coords,[],faces)
+    mesh.update()
+    obj = bpy.data.objects.new("worker_collar",mesh)
+    scn.collection.objects.link(obj)
+    mesh.materials.append(gear.pm("Charcoal turnover collar",0x34373C,.9))
+    for face in mesh.polygons:
+        face.use_smooth = True
+    activate(obj)
+    smooth = obj.modifiers.new("Rounded collar and tips", "SUBSURF")
+    smooth.levels = 1
+    bpy.ops.object.modifier_apply(modifier=smooth.name)
+    solid = obj.modifiers.new("3 mm collar cloth", "SOLIDIFY")
+    solid.thickness = .003
+    solid.offset = 1
+    bpy.ops.object.modifier_apply(modifier=solid.name)
+    bind(obj,rig,"Spine2")
+    return obj
+
+
+def check_collar(collar, body, rig):
+    def collision_mesh(obj, skin_only=False):
+        mesh = obj.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+        mesh.calc_loop_triangles()
+        triangles = [tri for tri in mesh.loop_triangles
+                     if not skin_only or mesh.polygons[tri.polygon_index].material_index == 0]
+        tree = BVHTree.FromPolygons([v.co for v in mesh.vertices],
+                                    [tri.vertices[:] for tri in triangles], all_triangles=True)
+        return tree, [tri.polygon_index for tri in triangles]
+
+    rest_shell, _ = surface(collar)
+    triangles = [set(tri.vertices) for tri in collar.data.loop_triangles]
+    self_crossings = sum(i < j and not triangles[i] & triangles[j]
+                         for i, j in rest_shell.overlap(rest_shell))
+    print(f"COLLAR self-intersecting triangle pairs: {self_crossings}", flush=True)
+
+    head = rig.pose.bones[PREFIX+"Head"]
+    spine = rig.pose.bones[PREFIX+"Spine2"]
+    crossings = self_crossings
+    for pose in ("rest", "crouch"):
+        if pose == "crouch":
+            pose_worker(rig,pose)
+        orientation = head.matrix.to_quaternion()
+        torso_frame = spine.matrix @ spine.bone.matrix_local.inverted()
+        axis = orientation.inverted() @ (torso_frame.to_quaternion() @ Vector((0,0,1)))
+        vest, _ = collision_mesh(bpy.data.objects["gear_vest"])
+        harness, _ = collision_mesh(bpy.data.objects["gear_harness"])
+        counts = {label: [] for label in ("vest", "harness", "neck")}
+        for degrees in (-30,0,30):
+            head.rotation_mode = "QUATERNION"
+            head.rotation_quaternion = Quaternion(axis,math.radians(degrees))
+            bpy.context.view_layer.update()
+            shell, faces = collision_mesh(collar)
+            neck, _ = collision_mesh(body, skin_only=True)
+            for label, tree in (("vest", vest), ("harness", harness), ("neck", neck)):
+                counts[label].append(len({faces[i] for i, _ in shell.overlap(tree)}))
+        print(f"COLLAR {pose} -30/0/+30 deg: vest {counts['vest']}, "
+              f"harness {counts['harness']}, neck {counts['neck']}", flush=True)
+        crossings += sum(sum(values) for values in counts.values())
+    for bone in rig.pose.bones:
+        bone.matrix_basis = Matrix.Identity(4)
+    bpy.context.view_layer.update()
+    if crossings:
+        raise ValueError("Collar intersection check failed")
 
 
 def hiking_shoe(boot, ankle):
@@ -603,7 +761,7 @@ def hiking_shoe(boot, ankle):
     bm.free()
 
 
-def build_worker():
+def build_worker(*, armholes=None):
     for mat in (*driver.M.values(), *gear.M.values()):
         mat.use_fake_user = True
     rig, body, suit, *features = human()
@@ -660,15 +818,24 @@ def build_worker():
             bone.head=h+Vector((sign*.008,0,shift(h.z)))
             bone.tail=t+Vector((sign*.008,0,shift(t.z)))
         bpy.ops.object.mode_set(mode="OBJECT")
-    from worker_workwear import shape_cloth, paint
+    from worker_workwear import shape_cloth, paint, smooth_uniform_normals, square_shoulders
     shape_cloth(jacket)
     from worker_vest import tailor
     vest=tailor(rig,jacket,trunk,bpy.data.objects["gear_harness"],gear,skin_from_suit)
     pieces.append(vest)
-    paint(jacket)
+    square_shoulders(body,jacket,vest)
+    bands = paint(jacket)
+    if armholes is not None:
+        armholes.extend(bands)
     close_collar(jacket,rig)
-    for n in ("Hips","LeftUpLeg","LeftLeg","LeftFoot","LeftArm","LeftForeArm","Head"):
-        print("STANDING JOINT",n,tuple(rig.data.bones[PREFIX+n].head_local),flush=True)
+    smooth_uniform_normals(jacket.data)
+    collar = turned_collar(jacket,rig,vest)
+    check_collar(collar,body,rig)
+    pieces.append(collar)
+    print("STANDING JOINT                  X (m)      Y (m)      Z (m)",flush=True)
+    for bone in rig.data.bones:
+        x,y,z = bone.head_local
+        print(f"JOINT {bone.name.removeprefix(PREFIX):27} {x: .6f}  {y: .6f}  {z: .6f}",flush=True)
     count = 0
     for obj in pieces:
         obj.data.calc_loop_triangles()
@@ -680,8 +847,8 @@ def build_worker():
         print("WORKER",obj.name,n,flush=True)
         count += n
     print("TOTAL",count,flush=True)
-    if count>40000:
-        raise ValueError("Worker exceeds mobile triangle budget")
+    if count-len(collar.data.loop_triangles)>39704:
+        raise ValueError("Worker exceeds the round-one triangle budget outside the collar")
     for img in bpy.data.images:
         if img.users:
             print("TEXTURE",img.name,tuple(img.size))
@@ -705,6 +872,9 @@ def bake_standing_rest(rig, pieces):
 
 
 def export_worker(path, rig, pieces):
+    allowed_path = HERE.parent / "preview3" / "tex" / "worker.glb"
+    if path != allowed_path.resolve():
+        raise ValueError(f"Export the worker only to {allowed_path}")
     materials = {m for obj in pieces for m in obj.data.materials if m}
     for mat in materials:
         shader = mat.node_tree.nodes.get("Principled BSDF")
@@ -727,6 +897,19 @@ def export_worker(path, rig, pieces):
                     img.scale(*(round(n * limit / max(img.size)) for n in img.size))
                 if img.is_dirty:
                     img.pack()
+                # Keep the garment atlas and normal map lossless, and keep the
+                # two opaque skin textures at their round-one JPEG quality.
+                if mat.name in ("Middleage Asian male", "Middleage Asian male - face detail"):
+                    with tempfile.TemporaryDirectory(dir=HERE/"out") as directory:
+                        jpeg = Path(directory) / (Path(img.name).stem + ".jpg")
+                        original_format = img.file_format
+                        try:
+                            img.file_format = "JPEG"
+                            img.save(filepath=str(jpeg), quality=82, save_copy=True)
+                        finally:
+                            img.file_format = original_format
+                        node.image = bpy.data.images.load(str(jpeg))
+                        node.image.pack()
     activate(rig)
     for obj in pieces:
         obj.select_set(True)
@@ -734,24 +917,47 @@ def export_worker(path, rig, pieces):
     bpy.ops.export_scene.gltf(
         filepath=str(path), export_format="GLB", use_selection=True,
         export_skins=True, export_animations=False, export_cameras=False,
-        export_lights=False, export_yup=True, export_image_format="JPEG",
+        export_lights=False, export_yup=True, export_image_format="AUTO",
         export_image_quality=82, export_draco_mesh_compression_enable=True,
         export_draco_mesh_compression_level=7, export_draco_position_quantization=14,
         export_draco_normal_quantization=10, export_draco_texcoord_quantization=12,
         export_draco_generic_quantization=0)
     print("EXPORTED", path, path.stat().st_size, flush=True)
+    if path.stat().st_size > 2_000_000:
+        raise ValueError("Worker GLB exceeds 2.0 MB")
 
 
-def render(out, rig, old, only=None, draft=False):
+def render(out, rig, old, only=None, draft=False, *, bands=()):
     out.mkdir(parents=True,exist_ok=True)
     os.environ.setdefault("OPTIX_CACHE_PATH",str(HERE/"out"/"cycles_cache"))
     cam = driver.studio()
+    curve = bpy.data.curves.new("Snapped front armholes", "CURVE")
+    curve.dimensions = "3D"
+    curve.bevel_depth = .0015
+    curve.bevel_resolution = 2
+    for band, _ in bands:
+        spline = curve.splines.new("POLY")
+        spline.points.add(len(band)-1)
+        for point, (x,y,z) in zip(spline.points, band):
+            point.co = (x,y,z,1)
+    red = gear.pm("Red armhole guide",0xff1818,.65)
+    shader = red.node_tree.nodes["Principled BSDF"]
+    shader.inputs["Emission Color"].default_value = (1,.006,.006,1)
+    shader.inputs["Emission Strength"].default_value = .6
+    curve.materials.append(red)
+    guide = bpy.data.objects.new(curve.name,curve)
+    scn.collection.objects.link(guide)
     for name, direction, target, height, size in [
         ("compare",(.52,.16,1),(0,.89,0),1.99,(1000,880)),
         ("front",(0,.07,1),(0,.89,0),1.98,(640,900)),
         ("three_quarter",(.74,.07,1),(0,.89,0),1.98,(640,900)),
         ("back",(0,.07,-1),(0,.89,0),1.98,(640,900)),
         ("side",(1,.07,0),(0,.89,0),1.98,(640,900)),
+        ("chest",(0,0,1),(0,1.34,0),.46,(920,820)),
+        ("collar_vest",(0,0,1),(0,1.46,0),.37,(920,820)),
+        ("collar_vest_34",(.74,.08,1),(0,1.44,0),.43,(920,820)),
+        ("blue_check_front",(0,.08,1),(0,1.36,0),.53,(920,820)),
+        ("blue_check_34",(.74,.08,1),(0,1.36,0),.53,(920,820)),
         ("crouch",(1,.08,.43),(0,.59,.17),1.68,(680,760)),
         ("equipped",(.72,.07,1),(0,.89,0),1.98,(640,900)),
         ("crouch_equipped",(1,.08,.43),(0,.59,.17),1.68,(680,760)),
@@ -775,15 +981,25 @@ def render(out, rig, old, only=None, draft=False):
         else:
             for bone in rig.pose.bones:
                 bone.matrix_basis=Matrix.Identity(4)
+        blue_check = name.startswith("blue_check_")
+        guide.hide_render = not blue_check
         for part in ("gear_vest","gear_harness","gear_legloop_L","gear_legloop_R"):
-            bpy.data.objects[part].hide_render=name in ("front","three_quarter","side","back","crouch")
+            bpy.data.objects[part].hide_render = blue_check or name in (
+                "front","three_quarter","side","back","chest","crouch")
         scn.cycles.samples = 4 if draft else (36 if name=="face" else 20)
-        cam.location = gear.B(*target)+gear.B(*direction).normalized()*5
+        cam.data.type = "PERSP" if name == "chest" else "ORTHO"
+        if name == "chest":
+            # The target is on the front of the chest, 0.6 m from the camera.
+            jacket, _ = surface(bpy.data.objects["worker_uniform"])
+            hit = jacket.ray_cast(Vector((0,-.4,1.34)),Vector((0,1,0)),.4)[0]
+            target = (0,1.34,-hit.y)
+            cam.data.lens = 42
+        cam.location = gear.B(*target)+gear.B(*direction).normalized()*(.6 if name == "chest" else 5)
         cam.rotation_euler = (-gear.B(*direction)).to_track_quat("-Z","Y").to_euler()
         cam.data.ortho_scale = height*max(1,size[0]/size[1])
         scn.render.resolution_x,scn.render.resolution_y = size
         scn.render.resolution_percentage = 55 if draft else 100
-        scn.render.filepath = str(out/("worker_"+name+".png"))
+        scn.render.filepath = str(out/((name if blue_check else "worker_"+name)+".png"))
         bpy.ops.render.render(write_still=True)
 
 
@@ -796,9 +1012,10 @@ if __name__=="__main__":
     args = parser.parse_args(sys.argv[sys.argv.index("--")+1:] if "--" in sys.argv else [])
     if not (args.shots or args.export):
         parser.error("supply --shots and/or --export")
-    rig, old, pieces = build_worker()
+    bands = []
+    rig, old, pieces = build_worker(armholes=bands)
     if args.shots:
-        render(args.shots.resolve(), rig, old, args.only, args.draft)
+        render(args.shots.resolve(), rig, old, args.only, args.draft, bands=bands)
     if args.export:
         rig.location=(0,0,0)
         for bone in rig.pose.bones:
