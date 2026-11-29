@@ -264,7 +264,7 @@ if "--export" in args:
         for obj in (o, lite):
             floor_uv(obj)
             bake_vertices([obj])
-        parked = parked_tanker(o, Path(ROOT)/"preview2/tex/tanker.glb")
+        parked = [] if "--no-parked" in args else parked_tanker(o, Path(ROOT)/"preview2/tex/tanker.glb")
     bpy.ops.object.select_all(action="DESELECT"); o.select_set(True); lite.select_set(True)
     if contact:
         for item in parked:

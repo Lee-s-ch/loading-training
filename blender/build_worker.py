@@ -167,22 +167,6 @@ def detail_skin(body):
                 uv[i].uv=(2*u-1,2*v-.5)
 
 
-def dye_trousers(suit):
-    # The trousers occupy the two central UV islands of casualsuit01. Retain
-    # pocket stitching and folds, toning down the washed denim highlights.
-    image=next(n for n in suit.data.materials[0].node_tree.nodes if n.type=="TEX_IMAGE").image
-    w,h=image.size
-    pixels=np.empty(w*h*4,dtype=np.float32)
-    image.pixels.foreach_get(pixels)
-    cloth=pixels.reshape(h,w,4)[:,int(.355*w):int(.715*w),:3]
-    value=cloth @ np.array([.22,.69,.09],dtype=np.float32)
-    sample=value[int(h*.79):int(h*.86),int(.15*w):int(.20*w)]
-    level=max(.01,float(np.median(sample)))
-    dye=np.clip(value/level,0,2)**.72
-    cloth[:]=dye[:,:,None]*np.array((.205,.286,.39),dtype=np.float32)
-    image.pixels.foreach_set(pixels)
-    image.update()
-
 def simplify(obj, ratio):
     activate(obj)
     m = obj.modifiers.new("Mobile topology", "DECIMATE")
@@ -204,7 +188,7 @@ def dress(rig, body, suit, eyes, brows, lashes, hair):
         rest_mesh(obj)
         obj.data.polygons.foreach_set("use_smooth", [True] * len(obj.data.polygons))
     painted(body, "Middleage Asian male", "skins", "middleage_lightskinned_male_diffuse2.png", .57)
-    painted(suit, "Blue cotton workwear", "clothes", "male_casualsuit01_diffuse.png", .88,
+    painted(suit, "Source garment shading", "clothes", "male_casualsuit01_diffuse.png", .88,
             tint=(.68,.83,.95))
 
     # The open shirt collar sits inside the vest at the base of the neck.
@@ -251,7 +235,6 @@ def dress(rig, body, suit, eyes, brows, lashes, hair):
     for obj, ratio in [(body,.80),(suit,.67),(eyes,.60)]:
         simplify(obj,ratio)
     detail_skin(body)
-    dye_trousers(suit)
     for obj in objects:
         bind(obj,rig)
     return objects
@@ -437,6 +420,15 @@ def headgear(body, rig):
                 v.co.y *= 1.035
                 v.co += delta
 
+    navy = gear.pm("Navy chin webbing",0x233D70,.89)
+    band = gear.pm("Grey suspension",0x686D72,.78)
+    for part in col.objects:
+        if part.data.materials[0] == driver.M["cuff"]:
+            part.data.materials[0] = band
+    driver.M["ratchet"] = gear.pm("Ratchet thumbwheel",0xA6C936,.56)
+    driver.M["adjuster"] = band
+    driver.oval(col,"adjuster",(0,1.665,-.067),(.045,.016,.009),16,6)
+    driver.oval(col,"ratchet",(0,1.664,-.077),(.018,.016,.007),12,5)
     # Fit the chin strap in front of the ears and across the underside of the jaw.
     for sign in (1,-1):
         route = [(.096,-.076,1.685),(.085,-.082,1.654),(.080,-.087,1.618),
@@ -454,7 +446,7 @@ def headgear(body, rig):
                     q=loc+radial*.002
                 row.append((q.x,q.z,-q.y))
             rows.append(row)
-        driver.patch(col,"web_dark",rows)
+        driver.patch(col,"web_dark",rows).data.materials[0] = navy
     pieces = list(col.objects)
     activate(pieces[0])
     for obj in pieces:
@@ -483,6 +475,14 @@ def pose_worker(rig, kind):
     for side,s in (("Left",1),("Right",-1)):
         aim(rig,side+"Arm",(s*.29,.045,-1))
         aim(rig,side+"ForeArm",(s*.03,-.19,-1))
+    if kind=="crouch":
+        aim(rig,"Spine",(0,-.43,1))
+        for side,s in (("Left",1),("Right",-1)):
+            aim(rig,side+"UpLeg",(s*.15,-1,.18))
+            aim(rig,side+"Leg",(-s*.10,.64,-.89))
+            aim(rig,side+"Foot",(s*.08,-1,-.22))
+            aim(rig,side+"Arm",(s*.19,-1,-.18))
+            aim(rig,side+"ForeArm",(-s*.10,-1,.21))
     if kind=="pose":
         aim(rig,"RightUpLeg",(-.075,-.643,-.766))
         aim(rig,"RightLeg",(-.05,.5,-.866))
@@ -499,6 +499,108 @@ def pose_worker(rig, kind):
     turn = {"pose":-20,"face":-7}.get(kind,0)
     head.rotation_quaternion = q.inverted() @ Quaternion((0,0,1), math.radians(turn)) @ q
     bpy.context.view_layer.update()
+
+
+def close_collar(suit,rig):
+    # Bridge the source shirt opening with two fly facings. The upper corners
+    # fold away from the slider to reveal the polo collar underneath.
+    tree,tris=surface(suit)
+    coords,faces,slots=[],[],[]
+    mats=[gear.pm(name,colour,rough) for name,colour,rough in (
+        ("Charcoal fly",0x3C4045,.88),("Zipper chain",0x44484A,.55),
+        ("Brushed zip pull",0xA7AAAD,.27),("Polo collar",0x2A55AD,.85))]
+    def strip(rows,slot):
+        start=len(coords)
+        for row in rows:
+            coords.extend(row)
+        for j in range(len(rows)-1):
+            i=start+2*j
+            faces.append((i,i+1,i+3,i+2))
+            slots.append(slot)
+    for sign in (-1,1):
+        facing,zipper,polo=[],[],[]
+        for z in np.linspace(1.367,1.477,21):
+            # Find the existing folded collar edge along this horizontal slice.
+            for width in np.arange(.002,.103,.002):
+                hit=tree.ray_cast(Vector((sign*width,-.4,z)),Vector((0,1,0)),.395)[0]
+                if hit is not None:
+                    break
+            if hit is None:
+                continue
+            inside=max(0,(z-1.435)*.91)
+            depth=hit.y-.001-.003*max(0,1-inside/.04)
+            facing.append([(sign*inside,depth,z),(sign*(width+.004),hit.y+.003,z)])
+            zipper.append([(sign*inside,depth-.0009,z),(sign*(inside+.0025),depth-.001,z)])
+            if z>1.441:
+                polo.append([(sign*max(0,inside-.019),depth+.007,z),
+                             (sign*(inside+.004),depth+.004,z)])
+        strip(facing,0)
+        strip(zipper,1)
+        strip(polo,3)
+    # Hollow pressed-metal pull, hanging from the slider against the zipper.
+    depth=next(row[0][1] for row in zipper if row[0][2]>=1.435)-.003
+    ring=[]
+    for j in range(13):
+        t=2*math.pi*j/12
+        ring.append([(.004*math.cos(t),depth-.003,1.423+.010*math.sin(t)),
+                     (.0021*math.cos(t),depth-.003,1.423+.0066*math.sin(t))])
+    strip(ring,2)
+    strip([[(-.003,depth,1.431),(.003,depth,1.431)],
+           [(-.003,depth-.003,1.438),(.003,depth-.003,1.438)]],2)
+    mesh=bpy.data.meshes.new("Facings and collar")
+    mesh.from_pydata(coords,[],faces)
+    mesh.update()
+    obj=bpy.data.objects.new(mesh.name,mesh)
+    scn.collection.objects.link(obj)
+    for mat in mats:
+        mesh.materials.append(mat)
+    for face,slot in zip(mesh.polygons,slots):
+        face.material_index=slot
+        face.use_smooth=True
+    skin_from_suit(obj,rig,suit,tree,tris)
+    activate(suit)
+    obj.select_set(True)
+    bpy.ops.object.join()
+
+
+def hiking_shoe(boot, ankle):
+    # Lower the ankle opening while retaining the lugged outsole and lacing.
+    mesh = boot.data
+    gold = gear.pm("Ochre shoe overlay",0xC9A227,.72)
+    for i,mat in enumerate(mesh.materials):
+        if mat == driver.M["leather"]:
+            mesh.materials[i] = gear.pm("Charcoal shoe upper",0x343739,.75)
+        elif mat == driver.M["welt"]:
+            mesh.materials[i] = gold
+    for v in mesh.vertices:
+        if v.co.z>.064:
+            v.co.z=.064+(v.co.z-.064)*.54
+    mesh.update()
+    tree,_=surface(boot)
+    bm=bmesh.new()
+    bm.from_mesh(mesh)
+    slot=mesh.materials.find(gold.name)
+    for side in (-1,1):
+        # Two swept panels connect the toe guard to the quarter and heel.
+        for route in [
+            [(-.116,.044,.004),(-.087,.043,.008),(-.056,.048,.009),
+             (-.025,.066,.009),(.002,.078,.008),(.022,.083,.002)],
+            [(-.055,.045,.002),(-.031,.047,.005),(-.008,.056,.005),
+             (.019,.063,.006),(.047,.060,.003)]]:
+            last=None
+            for y,z,width in route:
+                row=[]
+                for h in (z-width/2,z+width/2):
+                    p=tree.ray_cast(Vector((ankle.x+side*.15,ankle.y+y,h)),Vector((-side,0,0)),.23)[0]
+                    if p is not None:
+                        row.append(bm.verts.new(p+Vector((side*.0018,0,0))))
+                if last and len(row)==2:
+                    verts=[last[0],row[0],row[1],last[1]]
+                    f=bm.faces.new(verts if side>0 else verts[::-1])
+                    f.material_index=slot
+                last=row if len(row)==2 else None
+    bm.to_mesh(mesh)
+    bm.free()
 
 
 def build_worker():
@@ -524,6 +626,7 @@ def build_worker():
             t=np.interp(v.co.z,(.065,.12,.18),(0,.55,1))
             v.co.x=ankle.x+(v.co.x-ankle.x)*(1-.40*t)-s*.010*t
             v.co.y=ankle.y+(v.co.y-ankle.y)*(1-.35*t)
+        hiking_shoe(boot,ankle)
         bind(boot,rig,side+"Foot")
         pieces.append(boot)
     pieces.append(headgear(body,rig))
@@ -557,9 +660,13 @@ def build_worker():
             bone.head=h+Vector((sign*.008,0,shift(h.z)))
             bone.tail=t+Vector((sign*.008,0,shift(t.z)))
         bpy.ops.object.mode_set(mode="OBJECT")
+    from worker_workwear import shape_cloth, paint
+    shape_cloth(jacket)
     from worker_vest import tailor
     vest=tailor(rig,jacket,trunk,bpy.data.objects["gear_harness"],gear,skin_from_suit)
     pieces.append(vest)
+    paint(jacket)
+    close_collar(jacket,rig)
     for n in ("Hips","LeftUpLeg","LeftLeg","LeftFoot","LeftArm","LeftForeArm","Head"):
         print("STANDING JOINT",n,tuple(rig.data.bones[PREFIX+n].head_local),flush=True)
     count = 0
@@ -645,6 +752,9 @@ def render(out, rig, old, only=None, draft=False):
         ("three_quarter",(.74,.07,1),(0,.89,0),1.98,(640,900)),
         ("back",(0,.07,-1),(0,.89,0),1.98,(640,900)),
         ("side",(1,.07,0),(0,.89,0),1.98,(640,900)),
+        ("crouch",(1,.08,.43),(0,.59,.17),1.68,(680,760)),
+        ("equipped",(.72,.07,1),(0,.89,0),1.98,(640,900)),
+        ("crouch_equipped",(1,.08,.43),(0,.59,.17),1.68,(680,760)),
         ("pose",(-1.14,.14,1),(0,.89,.04),2.04,(760,900)),
         ("face",(.30,.06,1),(.081,1.578,.085),.48,(880,800))]:
         if only and name not in only:
@@ -654,13 +764,19 @@ def render(out, rig, old, only=None, draft=False):
         offset = gear.B(1,0,-.52).normalized()*.42
         old.location = -offset
         rig.location = offset if compare else (0,0,0)
-        if name in ("face","pose"):
+        if name.startswith("crouch"):
+            pose_worker(rig,"crouch")
+            graph=bpy.context.evaluated_depsgraph_get()
+            low=min(v.co.z for side in ("L","R") for v in
+                    bpy.data.objects["worker_boot_"+side].evaluated_get(graph).data.vertices)
+            rig.location.z=-low
+        elif name in ("face","pose"):
             pose_worker(rig,name)
         else:
             for bone in rig.pose.bones:
                 bone.matrix_basis=Matrix.Identity(4)
-        for part in ("gear_harness","gear_legloop_L","gear_legloop_R"):
-            bpy.data.objects[part].hide_render=name in ("front","three_quarter")
+        for part in ("gear_vest","gear_harness","gear_legloop_L","gear_legloop_R"):
+            bpy.data.objects[part].hide_render=name in ("front","three_quarter","side","back","crouch")
         scn.cycles.samples = 4 if draft else (36 if name=="face" else 20)
         cam.location = gear.B(*target)+gear.B(*direction).normalized()*5
         cam.rotation_euler = (-gear.B(*direction)).to_track_quat("-Z","Y").to_euler()
