@@ -1103,14 +1103,27 @@ new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath("https://cdn.js
   rig.add(worker);
   const head = bones.get("Head");
   const target = new THREE.Quaternion(), parent = new THREE.Quaternion(), rigQ = new THREE.Quaternion(), swing = new THREE.Quaternion();
-  const pa = new THREE.Vector3(), pb = new THREE.Vector3();
+  const pa = new THREE.Vector3(), pb = new THREE.Vector3(), fwd = new THREE.Vector3(0, 0, 1), dq = new THREE.Quaternion();
+  // Both skeletons are Mixamo-named, so the clip's own spine and neck motion (breathing, weight shift, the bend when
+  // kneeling) is copied straight across as a change from each rig's bind pose. Fingers are not: the two rigs' finger
+  // axes differ (copied curls bent sideways), and the worker's bind pose already has relaxed, curled fingers.
+  const BODY = ["Spine", "Spine1", "Spine2", "Neck"].filter((n) => bones.has(n));
+  const wRest = new Map(BODY.map((n) => [n, bones.get(n).quaternion.clone()]));
+  const copyClip = (names) => { if (!YB.byName) return;
+    for (const n of names) { const yb = YB.byName.get(n), r = YB.restQ.get(n); if (!yb || !r) continue;
+      bones.get(n).quaternion.copy(wRest.get(n)).multiply(dq.copy(r).invert().multiply(yb.quaternion)); } };
+  // The clip was made for a slim X Bot; with a jacket and vest on, its hanging arms stand off the body. Bring hanging
+  // arms in a little (fades out as the arm lifts, so reaches and the ladder are untouched).
+  const ADDUCT = 0.13; mapped.forEach((m, i) => { m.side = /^Left(Fore)?Arm$/.test(joints[i][0]) ? 1 : /^Right(Fore)?Arm$/.test(joints[i][0]) ? -1 : 0; });
   updateWorkerBones = () => {
     // Work in rig space; parent-first order lets each child see its parent's newly posed orientation.
     rig.getWorldQuaternion(rigQ).invert();
+    copyClip(BODY);
     for (const m of mapped) {
       if (m.aim) {
         m.joint.getWorldPosition(pa); m.aim.getWorldPosition(pb);
         pb.sub(pa).applyQuaternion(rigQ).normalize();
+        if (m.side) { const w = Math.max(0, -pb.y) ** 2; pb.applyAxisAngle(fwd, -m.side * ADDUCT * w); }
         target.copy(swing.setFromUnitVectors(m.dir, pb)).multiply(m.rest);
       } else target.copy(rigQ).multiply(m.joint.getWorldQuaternion(parent)).multiply(m.offset);
       m.bone.parent.getWorldQuaternion(parent).premultiply(rigQ);
@@ -1137,6 +1150,8 @@ const YB = { mixer: null, acts: {}, cur: "", seg: null, bones: null, rest: 0 };
 new GLTFLoader().load("tex/driver.glb", (g) => {
   const m = g.scene; m.scale.setScalar(0.0097); m.visible = false; // centimetres to metres: a 1.75 m skeleton, never drawn
   driver.add(m); // beside the rig, not inside it: the rig moves to follow it
+  YB.restQ = new Map(); m.traverse((o) => { if (o.isBone) YB.restQ.set(o.name.replace(/^mixamorig:?/, ""), o.quaternion.clone()); }); // bind pose, before any clip plays
+  YB.byName = new Map(); m.traverse((o) => { if (o.isBone) YB.byName.set(o.name.replace(/^mixamorig:?/, ""), o); });
   YB.mixer = new THREE.AnimationMixer(m);
   for (const c of g.animations) YB.acts[c.name] = YB.mixer.clipAction(c);
   YB.acts.idle.play(); YB.cur = "idle"; YB.mixer.update(0);
