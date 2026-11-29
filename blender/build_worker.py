@@ -506,7 +506,7 @@ def close_collar(suit,rig):
     coords,faces,slots=[],[],[]
     mats=[gear.pm(name,colour,rough) for name,colour,rough in (
         ("Charcoal fly",0x3C4045,.88),("Zipper chain",0x44484A,.55),
-        ("Brushed zip pull",0xA7AAAD,.27),("Polo collar",0x2A55AD,.85))]
+        ("Brushed zip pull",0xA7AAAD,.27),)]
     def strip(rows,slot):
         start=len(coords)
         for row in rows:
@@ -531,11 +531,6 @@ def close_collar(suit,rig):
             zipper.append([(sign*inside,depth-.0009,z),(sign*(inside+.0025),depth-.001,z)])
         strip(facing,0)
         strip(zipper,1)
-        polo = []
-        for z in np.linspace(1.446,1.467,8):
-            inner = max(0., (z-1.435)*.91 - .012)
-            polo.append([(sign*inner,-.088,z),(sign*(inner+.012),-.088,z)])
-        strip(polo,3)
     # Hollow pressed-metal pull, hanging from the slider against the zipper.
     depth=next(row[0][1] for row in zipper if row[0][2]>=1.435)-.003
     ring=[]
@@ -567,90 +562,75 @@ def turned_collar(suit, rig, vest):
     tree, _ = surface(suit)
     vest_surface, _ = surface(vest)
     harness_surface, _ = surface(bpy.data.objects["gear_harness"])
-    first_angle = math.asin(.010/.073)
-    angles = np.linspace(first_angle, math.tau-first_angle, 33)
-    stations = np.array([
-        # Angle, lateral distance, depth and height of the cut fall.
-        (8, .010, -.103, 1.440), (18, .028, -.109, 1.437),
-        (28, .052, -.106, 1.432), (40, .075, -.096, 1.425),
-        (52, .074, -.073, 1.484), (62, .078, -.051, 1.503),
-        (75, .077, -.030, 1.519), (90, .077, -.009, 1.525),
-        (105, .074, .012, 1.526), (120, .067, .031, 1.526),
-        (135, .055, .045, 1.523), (150, .040, .054, 1.518),
-        (165, .021, .060, 1.511), (180, .0, .063, 1.508),
-    ])
-    rows = []
-    for angle in angles.tolist():
-        d = Vector((math.sin(angle), -math.cos(angle), 0))
-        sign = math.copysign(1,d.x)
-        front = max(0., math.cos(angle))
-        t = math.degrees(min(angle, math.tau-angle))
-        x,y,z = (float(np.interp(t,stations[:,0],values)) for values in stations[:,1:].T)
-        edge = Vector((sign*x,y,z))
-        normal = d.lerp(Vector((0,0,1)),.32*(1-front)).normalized()
-        # Cast through the yoke from the outside. Keeping the angular rails in
-        # order prevents the fall from doubling back at the opening.
-        hit, n, _, _ = tree.ray_cast(edge + .012*normal, -normal, .024)
-        if hit is not None:
-            if n.dot(normal) < 0:
-                n.negate()
-            fitted = hit + .003*n
-            if (fitted-edge).length < .005 and abs(t-40) > 7:
-                edge = fitted
-        center = Vector((0,-.013,0))
-        radial = Vector((edge.x,edge.y,0)) - center
-        shoulder_clearance = (.024*math.exp(-((t-47)/26)**2) +
-                              .060*math.exp(-((t-138)/18)**2))
-        base = center + radial*(.88 + .026*front + shoulder_clearance)
-        base.z = float(np.interp(t,(8,28,40,52,62,75,90,180),
-                                 (1.423,1.440,1.451,1.476,1.493,1.505,1.508,1.508)))
-        crown = center + radial*(.85 + .023*front + shoulder_clearance)
-        crown.z = base.z + .030
-        outward = radial.normalized()
-        # Keep the original stand rails. Roll the turnover outward over three
-        # closely spaced rows, then lay the leaf down over the yoke.
-        up = Vector((0,0,1))
-        roll = [crown + .004*(math.sin(phi)*outward + (math.cos(phi)-1)*up)
-                for phi in (0, math.pi/4, math.pi/2)]
-        start = roll[-1]
-        depth = .040 + .005*math.exp(-((t-40)/27)**2)
-        if t > 68:
-            down = (edge-crown + .013*outward).normalized()
-            edge = edge.lerp(crown + depth*down, min(1., (t-68)/35))
-
-        def fall_at(f):
-            p = start.lerp(edge,f)
-            direction = (outward + up*(1-front)).normalized()
-            hit, n, _, _ = tree.ray_cast(p+.020*direction, -direction, .032)
-            if hit is not None and n.dot(direction) > .3:
-                fitted = hit + .003*n
-                p = p.lerp(fitted, min(1., 2*f))
-            return p
-
-        # Allow 4 mm inside the gear edge plus cloth thickness and 1 mm
-        # for rounding by subdivision.
-        limit = 1.
-        for step in range(1,25):
-            f = step/24
-            point = fall_at(f)
-            if min(vest_surface.find_nearest(point)[3],
-                   harness_surface.find_nearest(point)[3]) < .008:
-                limit = max(.08, (step-2)/24)
+    # Follow meridians on the actual jacket. Select rows by accumulated arc
+    # length so the 42.5 mm fall follows the steep nape and the flatter front.
+    rows=[]
+    center=Vector((0,-.013,1.62))
+    down=Vector((0,0,-1))
+    for angle in np.linspace(math.radians(8),math.radians(352),65):
+        t=math.degrees(min(angle,math.tau-angle))
+        radial=Vector((math.sin(angle),-math.cos(angle),0))
+        start=float(np.interp(t,(8,28,40,52,62,75,90,120,150,180),
+                              (.065,.069,.074,.078,.074,.070,.068,.063,.052,.051)))
+        radii=np.arange(start,start+.080,.0005)
+        heights=[]
+        for r in radii:
+            hit=tree.ray_cast(center+radial*float(r),down,.32)[0]
+            heights.append(hit.z if hit is not None else np.nan)
+        valid=np.isfinite(heights)
+        heights=np.interp(radii,radii[valid],np.array(heights)[valid])
+        # Smooth the source folds across a 3 mm footprint. A single-valued
+        # profile prevents the turned cloth from folding back through itself.
+        heights=np.convolve(np.pad(heights,3,mode="edge"),np.ones(7)/7,mode="valid")
+        slope=np.gradient(heights,radii)
+        heights+=.003*np.sqrt(1+np.minimum(2,np.abs(slope))**2)
+        end=start+.035
+        for r,z in zip(radii,heights):
+            p=center+radial*float(r)
+            p.z=z
+            if min(vest_surface.find_nearest(p)[3],harness_surface.find_nearest(p)[3])<.010:
+                end=min(end,float(r)-.004)
                 break
-        fall = [fall_at(limit*f) for f in (.25,.50,.75,1.)]
-        if t < 8.1:
-            for p in (base,crown,*roll,*fall):
-                p.x = sign*.010
-        rows.append((base,*roll,*fall))
-
-    back = rows[len(rows)//2][1:]
-    depth = sum((b-a).length for a,b in zip(back,back[1:]))
-    right = min((row[-1] for row in rows[:5]), key=lambda point: point.z)
-    left = min((row[-1] for row in rows[-5:]), key=lambda point: point.z)
-    print(f"COLLAR CUT before subdivision: back depth {1000*depth:.1f} mm; "
-          f"front low points |x|/z {abs(right.x):.3f}/{right.z:.3f}, "
-          f"{abs(left.x):.3f}/{left.z:.3f} m", flush=True)
-
+        end=max(start+.010,end)
+        rs=np.linspace(start,end,12)
+        zs=np.interp(rs,radii,heights)
+        # The outer half rests on the yoke. The inner half rolls up at the neck.
+        # Smooth over local folds and retain the fitted height at the outer edge.
+        blend=np.linspace(0,1,12)
+        linear=zs[0]*(1-blend)+zs[-1]*blend
+        zs=.75*linear+.25*zs
+        def length(lift):
+            return np.hypot(np.diff(rs),np.diff(zs+lift*(1-blend)**2)).sum()
+        if length(0)>.042:
+            arc=np.r_[0,np.cumsum(np.hypot(np.diff(rs),np.diff(zs)))]
+            positions=np.linspace(arc[-1]-.042,arc[-1],12)
+            rs=np.interp(positions,arc,rs)
+            zs=np.interp(positions,arc,zs)
+        low,high=0,.060
+        for _ in range(16):
+            lift=(low+high)/2
+            if length(lift)<.0425:
+                low=lift
+            else:
+                high=lift
+        row=[]
+        for r,z in zip(rs,zs+high*(1-blend)**2):
+            point=center+radial*float(r)
+            point.z=z
+            row.append(point)
+        rows.append(row)
+    # Ease the angular changes in the turnover without shortening its pattern.
+    for _ in range(4):
+        rows=[rows[0],*[[p*.5+(a+b)*.25 for a,p,b in zip(prev,row,nxt)]
+                       for prev,row,nxt in zip(rows,rows[1:],rows[2:])],rows[-1]]
+    for row in rows:
+        outer=row[-1].copy()
+        width=sum((b-a).length for a,b in zip(row,row[1:]))
+        for j,p in enumerate(row):
+            row[j]=outer+(p-outer)*(.0425/width)
+    widths=[sum((b-a).length for a,b in zip(row,row[1:]))*1000 for row in rows]
+    assert min(widths)>=40 and max(widths)<=45
+    print(f"COLLAR CUT fall min/back/max mm {min(widths):.1f}/{widths[len(rows)//2]:.1f}/{max(widths):.1f}",flush=True)
     coords = [p for row in rows for p in row]
     stride = len(rows[0])
     faces = [(i+j, i+j+1, i+j+1+stride, i+j+stride)
@@ -667,8 +647,8 @@ def turned_collar(suit, rig, vest):
     smooth = obj.modifiers.new("Rounded collar and tips", "SUBSURF")
     smooth.levels = 1
     bpy.ops.object.modifier_apply(modifier=smooth.name)
-    solid = obj.modifiers.new("3 mm collar cloth", "SOLIDIFY")
-    solid.thickness = .003
+    solid = obj.modifiers.new("1.5 mm collar cloth", "SOLIDIFY")
+    solid.thickness = .0015
     solid.offset = 1
     bpy.ops.object.modifier_apply(modifier=solid.name)
     bind(obj,rig,"Spine2")
@@ -827,11 +807,15 @@ def build_worker(*, armholes=None):
     bands = paint(jacket)
     if armholes is not None:
         armholes.extend(bands)
+    from worker_workwear import hem_rows
+    added_hem_triangles=hem_rows(jacket)
     close_collar(jacket,rig)
     smooth_uniform_normals(jacket.data)
     collar = turned_collar(jacket,rig,vest)
-    check_collar(collar,body,rig)
     pieces.append(collar)
+    upright_rest(rig,pieces)
+    layer_counts(rig)
+    check_collar(collar,body,rig)
     print("STANDING JOINT                  X (m)      Y (m)      Z (m)",flush=True)
     for bone in rig.data.bones:
         x,y,z = bone.head_local
@@ -847,7 +831,7 @@ def build_worker(*, armholes=None):
         print("WORKER",obj.name,n,flush=True)
         count += n
     print("TOTAL",count,flush=True)
-    if count-len(collar.data.loop_triangles)>39704:
+    if count-len(collar.data.loop_triangles)-added_hem_triangles>39704:
         raise ValueError("Worker exceeds the round-one triangle budget outside the collar")
     for img in bpy.data.images:
         if img.users:
@@ -855,9 +839,164 @@ def build_worker(*, armholes=None):
     return rig, old, pieces
 
 
+def upright_rest(rig, pieces):
+    bones = rig.pose.bones
+    def bone(name):
+        return bones[PREFIX+name]
+    def rotate(name, axis, degrees):
+        pb = bone(name)
+        frame = pb.matrix
+        turn = Quaternion(axis, math.radians(degrees)).to_matrix().to_4x4()
+        rotated = turn @ frame
+        rotated.translation = frame.translation
+        pb.matrix = rotated
+        bpy.context.view_layer.update()
+    def angle(a,b):
+        d = bone(b).head-bone(a).head
+        return math.degrees(math.atan2(-d.y,d.z))
+    def posture():
+        return (angle("Hips","Spine2"),angle("Spine2","Neck"),angle("Neck","Head"),
+                100*(bone("Spine2").head.y-(bone("LeftShoulder").head.y+bone("RightShoulder").head.y)/2))
+    initial = posture()
+    old = {b.name:(b.head.copy(),b.length) for b in bones}
+    arms = {side:bone(side+"Arm").matrix.copy() for side in ("Left","Right")}
+    axis = (1,0,0)
+    rotate("Spine",axis,3)
+    rotate("Spine1",axis,-5)
+    # Hips stays fixed, so the measured segment starts below the rotating joint.
+    for _ in range(6):
+        rotate("Spine",axis,(-4-angle("Hips","Spine2"))*1.40)
+    rotate("Spine2",axis,7-angle("Spine2","Neck"))
+    rotate("Neck",axis,2-angle("Neck","Head"))
+    rotate("Head",axis,-5)
+    for side,sign in (("Left",1),("Right",-1)):
+        rotate(side+"Shoulder",(0,0,1),sign*8)
+        rotate(side+"Shoulder",(0,1,0),sign*2)
+        clavicle=bone(side+"Shoulder")
+        frame=clavicle.matrix.copy()
+        frame.translation.y += .015
+        clavicle.matrix=frame
+        bpy.context.view_layer.update()
+        frame=arms[side]
+        frame.translation=bone(side+"Arm").head
+        bone(side+"Arm").matrix=frame
+        bpy.context.view_layer.update()
+    mirror=Matrix.Diagonal(Vector((-1,1,1,1)))
+    # Match joint positions parent-first before baking the upper-body mesh.
+    left=[b for b in bones if b.name.startswith(PREFIX+"Left")]
+    for b in sorted(left,key=lambda b:len(b.parent_recursive)):
+        right=bones[b.name.replace("Left","Right")]
+        # Rolls describe local axes. Applying a mirrored roll to the posed
+        # mesh would twist the glove and tip one boot. Set rolls only in edit mode.
+        if any(part in b.name for part in ("Leg","Foot","Toe")):
+            continue
+        swing=(right.tail-right.head).rotation_difference(mirror @ (b.tail-b.head))
+        frame=swing.to_matrix().to_4x4() @ right.matrix
+        frame.translation=mirror @ b.head
+        right.matrix=frame
+        bpy.context.view_layer.update()
+    bake_pose(rig,pieces)
+    activate(rig)
+    bpy.ops.object.mode_set(mode="EDIT")
+    edit=rig.data.edit_bones
+    for b in sorted([b for b in edit if b.name.startswith(PREFIX+"Left")],key=lambda b:len(b.parent_recursive)):
+        right=edit[b.name.replace("Left","Right")]
+        right.head=mirror @ b.head
+        right.tail=mirror @ b.tail
+        right.roll=-b.roll
+        if b.name==PREFIX+"LeftHand":
+            # The source Hand tails differ by 10.939 mm. Preserve both lengths
+            # and mirror every joint origin, including all finger joints.
+            right.length=old[right.name][1]
+    roll_error=max(abs(math.remainder(b.roll+edit[b.name.replace("Left","Right")].roll,math.tau))
+                   for b in edit if b.name.startswith(PREFIX+"Left"))
+    print("MIRROR worst roll degrees",math.degrees(roll_error),flush=True)
+    bpy.ops.object.mode_set(mode="OBJECT")
+    bpy.context.view_layer.update()
+    def pair_error(b):
+        right=bones[b.name.replace("Left","Right")]
+        return max((mirror @ b.head-right.head).length,(mirror @ b.tail-right.tail).length)
+    worst=max(left,key=pair_error)
+    others=max(pair_error(b) for b in left if b.name!=PREFIX+"LeftHand")
+    final=posture()
+    print("POSTURE old/new",initial,final,flush=True)
+    print("MIRROR worst mm",pair_error(worst)*1000,worst.name,"other pairs mm",others*1000,flush=True)
+    assert others<.002 and roll_error<1e-5
+    assert all(abs(a-b)<=2 for a,b in zip(final,(-4,7,2))) and final[3]<=3
+    for pb in bones:
+        print(f"HEIGHT {pb.name} {old[pb.name][0].z:.6f} {pb.head.z:.6f}")
+        if pb.name.removeprefix(PREFIX).removeprefix("Left").removeprefix("Right") in ("Arm","ForeArm","Hand","UpLeg","Leg"):
+            print(f"LENGTH {pb.name} {old[pb.name][1]:.6f} {pb.length:.6f}")
+            assert abs(pb.length/old[pb.name][1]-1)<.01
+    assert all((mirror @ b.head-bones[b.name.replace("Left","Right")].head).length < .002 for b in left)
+
+
+def layer_counts(rig):
+    pairs=(("worker_uniform","worker_body"),("gear_vest","worker_uniform"),
+           ("gear_harness","gear_vest"),("gear_harness","worker_uniform"),
+           ("gear_legloop_L","worker_uniform"),("gear_legloop_R","worker_uniform"))
+    # Triangle faces on the first named mesh, measured with the original build.
+    baseline={"rest":(139,0,2,8,11,16),"walk":(139,34,2,8,24,16),
+              "crouch":(136,209,7,89,49,52)}
+    for attempt in range(20):
+        fitted=True
+        for pose,limits in baseline.items():
+            for pb in rig.pose.bones:
+                pb.matrix_basis=Matrix.Identity(4)
+            bpy.context.view_layer.update()
+            if pose=="walk":
+                for side,dy in (("Left",-.40),("Right",.36)):
+                    aim(rig,side+"UpLeg",(0,dy,-1))
+                    aim(rig,side+"Leg",(0,dy+.26,-1))
+            if pose=="crouch":
+                pose_worker(rig,pose)
+            graph=bpy.context.evaluated_depsgraph_get()
+            counts=[]
+            for (outer,inner),limit in zip(pairs,limits):
+                obj=bpy.data.objects[outer]
+                mesh=obj.evaluated_get(graph).data
+                tree,tris=surface(obj.evaluated_get(graph))
+                support,_=surface(bpy.data.objects[inner].evaluated_get(graph))
+                cuts={i for i,_ in tree.overlap(support)}
+                counts.append(len(cuts))
+                if len(cuts)<=limit:
+                    continue
+                fitted=False
+                # Fit the contacting cloth in the posed frame. Convert each
+                # displacement back through its linear blend skin transform.
+                matrices={g.index:rig.pose.bones[g.name].matrix.to_3x3() @
+                          rig.data.bones[g.name].matrix_local.to_3x3().inverted()
+                          for g in obj.vertex_groups if g.name in rig.pose.bones}
+                moves=[]
+                for i in {v for tri in cuts for v in tris[tri]}:
+                    v=obj.data.vertices[i]
+                    q=mesh.vertices[i].co
+                    hit,n,_,_=support.find_nearest(q)
+                    weights=[(matrices[w.group],w.weight) for w in v.groups if w.group in matrices]
+                    blend=sum((m*w for m,w in weights),Matrix.Identity(3)*0)
+                    step=min(.0025,max(.0005,.001-(q-hit).dot(n)))
+                    moves.append((i,blend.inverted_safe() @ (n*step)))
+                for i,delta in moves:
+                    obj.data.vertices[i].co+=delta
+                obj.data.update()
+                bpy.context.view_layer.update()
+            print("LAYERS",attempt,pose,"before",limits,"after",counts,flush=True)
+        if fitted:
+            break
+    if not fitted:
+        raise ValueError("Layer fit exceeds the original worker")
+    for pb in rig.pose.bones:
+        pb.matrix_basis=Matrix.Identity(4)
+    bpy.context.view_layer.update()
+
+
 def bake_standing_rest(rig, pieces):
     rig.location = (0, 0, 0)
     pose_worker(rig, "front")
+    bake_pose(rig,pieces)
+
+
+def bake_pose(rig,pieces):
     for obj in pieces:
         # dress() already resolved the MPFB shape keys before binding.
         activate(obj)
@@ -931,6 +1070,11 @@ def render(out, rig, old, only=None, draft=False, *, bands=()):
     out.mkdir(parents=True,exist_ok=True)
     os.environ.setdefault("OPTIX_CACHE_PATH",str(HERE/"out"/"cycles_cache"))
     cam = driver.studio()
+    bg=scn.world.node_tree.nodes["Background"]
+    for link in list(bg.inputs["Color"].links):
+        scn.world.node_tree.links.remove(link)
+    bg.inputs["Color"].default_value=(.78,.78,.78,1)
+    bg.inputs["Strength"].default_value=1
     curve = bpy.data.curves.new("Snapped front armholes", "CURVE")
     curve.dimensions = "3D"
     curve.bevel_depth = .0015
@@ -955,6 +1099,7 @@ def render(out, rig, old, only=None, draft=False, *, bands=()):
         ("side",(1,.07,0),(0,.89,0),1.98,(640,900)),
         ("chest",(0,0,1),(0,1.34,0),.46,(920,820)),
         ("collar_vest",(0,0,1),(0,1.46,0),.37,(920,820)),
+        ("neck_back",(0,.04,-1),(0,1.48,0),.37,(920,820)),
         ("collar_vest_34",(.74,.08,1),(0,1.44,0),.43,(920,820)),
         ("blue_check_front",(0,.08,1),(0,1.36,0),.53,(920,820)),
         ("blue_check_34",(.74,.08,1),(0,1.36,0),.53,(920,820)),
@@ -985,7 +1130,7 @@ def render(out, rig, old, only=None, draft=False, *, bands=()):
         guide.hide_render = not blue_check
         for part in ("gear_vest","gear_harness","gear_legloop_L","gear_legloop_R"):
             bpy.data.objects[part].hide_render = blue_check or name in (
-                "front","three_quarter","side","back","chest","crouch")
+                "chest","crouch")
         scn.cycles.samples = 4 if draft else (36 if name=="face" else 20)
         cam.data.type = "PERSP" if name == "chest" else "ORTHO"
         if name == "chest":

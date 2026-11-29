@@ -36,8 +36,40 @@ def tailor(rig, jacket, torso_triangles, harness, gear, skin_from_suit):
             inner = .083 * (ease if front<0 else max(0,(v-.62)/.38)**1.3)
             x = abs(loc.x)*(1-ease) + inner + .078*u*ease
             x -= .037*u*u*math.sin(math.pi*v)**.8
-            axis=Vector((0,front*math.cos(v*math.pi/2),math.sin(v*math.pi/2)))
-            q=trace(Vector((side*x,.002,underarm)),axis)
+            def sample(x,angle):
+                axis=Vector((0,front*math.cos(angle),math.sin(angle)))
+                return trace(Vector((side*x,.002,underarm)),axis),axis
+            angle=v*math.pi/2
+            q,axis=sample(x,angle)
+            # Measure on the supported panel. The shoulder moves laterally and
+            # the lower back cut follows the sagittal surface around the yoke.
+            fade=max(0,1-u/.85)**2
+            onset=.62 if front>0 else .32
+            lateral=min(1,max(0,(v-onset)/(1-onset))) if front>0 else 1.
+            sagittal=math.sqrt(1-lateral*lateral)
+            amount=.015*fade*min(1,v/onset)
+            if amount>.00001:
+                origin=q.copy()
+                low,high=0,.045
+                for _ in range(10):
+                    shift=(low+high)/2
+                    xx=x+lateral*shift
+                    aa=max(.0001,angle-sagittal*shift/.16)
+                    q,axis=sample(xx,aa)
+                    if (q-origin).length<amount:
+                        low=shift
+                    else:
+                        high=shift
+                if front>0 and sagittal>0:
+                    target=q.z-.010*fade*sagittal*min(1,v/onset)
+                    low,high=.0001,aa
+                    for _ in range(10):
+                        mid=(low+high)/2
+                        q,axis=sample(xx,mid)
+                        if q.z<target:
+                            low=mid
+                        else:
+                            high=mid
             blend=min(1,v/.14)
             loc=loc.lerp(q,blend)
             axis=radial.lerp(axis,blend).normalized()
@@ -135,6 +167,15 @@ def tailor(rig, jacket, torso_triangles, harness, gear, skin_from_suit):
             stand=.022 if vert.index in metal else .014
             delta=min(.034,max(-.027,(gap+stand)*.78))
             vert.co+=axis*delta*min(1,(p.z-1.015)/.055)
+    # Seat the webbing across the top of the newly cut shoulder panels.
+    for vert in harness.data.vertices:
+        p=vert.co
+        blend=min(1,max(0,(p.z-1.395)/.045))
+        if blend:
+            hit=shell.ray_cast(p+Vector((0,0,.045)),Vector((0,0,-1)),.090)[0]
+            if hit is not None:
+                p.z-=blend*.80*max(0,p.z-hit.z-.003)
+
     # Seat bulky shirt details beneath the mesh. Where a hanging sleeve
     # touches the armscye it belongs on the outside, beside the vest.
     mesh.calc_loop_triangles()
