@@ -2259,8 +2259,8 @@ function hoseCarry(on) {
 function carry(key, on, set) {
   const t = T[key], c = CARRY[key], from = on ? "a" : "b", to = on ? "b" : "a";
   return [
-    ...at(c.spot(), t[from], () => { t.held = true; if (from === "b") set(false); }, { action: key, ...c.pick, target: c.contact }),
-    ...at(c.spot(), t[to], () => { t.held = false; t.k = to === "b" ? 1 : 0; if (to === "b") set(true); render(); },
+    ...at(c.spot(), t[from], () => { t.held = true; t.undo = from === "b" ? () => { set(true); t.k = 1; } : null; if (from === "b") set(false); }, { action: key, ...c.pick, target: c.contact }),
+    ...at(c.spot(), t[to], () => { t.held = false; t.undo = null; t.k = to === "b" ? 1 : 0; if (to === "b") set(true); render(); },
       { action: key, ...c.put, target: () => t[to].clone() }),
   ];
 }
@@ -2347,7 +2347,9 @@ function setAuto(on) { autoplay = on; autoLast = -1; if (on) autoHold = false;
 const onLadderNow = () => !(driver.position.y < 0.3 /* ground, incl. the 16 cm island curb */ || (driver.position.y > TOPY - 0.05 && onDeck(driver.position)));
 function abortActions() {
   queue.length = 0; act = null; state.running = -1; state.reach = state.reachL = false; look.target = null; pendingStop = false;
-  for (const t of Object.values(T)) if (t.held) { t.held = false; t.k = t.on ? 1 : 0; }
+  /* a part in the hand goes back where it was picked up: taken out of its working end (chock off the wheel, plug out of
+     the socket), it is put back in, as if the step had not started */
+  for (const t of Object.values(T)) if (t.held) { t.held = false; if (t.undo) t.undo(); else t.k = t.on ? 1 : 0; t.undo = null; }
   if (hoseHold.restore != null || hoseHold.held !== null) {
     if (hoseHold.restore) { A.arm(true); T.arm.k = 1; }
     hoseHold.held = null; hoseHold.k = [null, null]; hoseHold.restore = null;
@@ -2560,7 +2562,7 @@ function resetScene(m) {
   document.querySelector(`input[name="mode"][value="${m}"]`).checked = true;
   Object.assign(state, FRESH);
   $("band-off").checked = true; ui.vehicle.checked = false; ui.fault.checked = false;
-  for (const t of Object.values(T)) { t.on = false; t.k = 0; t.held = false; }
+  for (const t of Object.values(T)) { t.on = false; t.k = 0; t.held = false; t.undo = null; }
   hoseHold.held = null; hoseHold.k = [null, null]; harnessHold.held = false; updateRackHarness();
   driver.position.copy(HOME); driver.rotation.y = Math.PI / 2; fp.yaw = driver.rotation.y; look.target = null;
   topOnly.visible = m === "top"; bottomOnly.visible = m === "bottom"; tTop.visible = m === "top"; tBot.visible = m === "bottom";
@@ -2778,7 +2780,7 @@ const ITEMS = [
   } },
   { id: "valves", meshes: () => valves.children, pos: () => VALVE_POS, avail: () => mode === "top" && { label: state.valves ? "배수 · 격실 밸브 열기" : "배수 · 격실 밸브 차단", run: () => doAct(valveHandle.position, () => A.valves(!state.valves), { action: "valves", byHeight: true }) } },
   { id: "rack", info: "life", meshes: () => rackHarness.children, pos: () => RACK_POS, avail: () => mode === "top" && !state.harnessOn && { label: "안전벨트(하네스) 착용", run: () => { sfx.click(); queue.push(B.harness(true)); render(); } } },
-  { id: "harness", info: "life", meshes: () => harness.children, pos: () => RACK_POS, avail: () => state.harnessOn && !state.onTop && (state.clipped ? { label: "안전고리를 먼저 푸세요", blocked: true } : { label: "안전벨트 벗어 걸기", run: () => doAct(RACK_POS, () => A.harness(false), { clip: WORK_CLIPS.harnessOff }) }) },
+  { id: "harness", info: "life", meshes: () => harness.children, pos: () => RACK_POS, avail: () => state.harnessOn && !state.onTop && (state.clipped ? { label: "안전고리를 먼저 푸세요", blocked: true } : { label: "안전벨트 벗어 걸기", run: () => { sfx.click(); queue.push(B.harness(false)); render(); } }) }, /* same carry as putting it on */
   { id: "hook", info: "life", meshes: () => [lifeHook, lanyard], pos: () => HOOK_REST, avail: () => {
     if (mode !== "top" || state.onTop) return null;
     if (!state.harnessOn) return { label: "안전벨트를 먼저 착용하세요", blocked: true };
