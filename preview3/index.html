@@ -2356,7 +2356,8 @@ autoBtn.addEventListener("click", () => {
     autoHold = moving || (STEPS[mode].some((s) => s.done()) && STEPS[mode].some((s) => !s.done())); setAuto(false);
     if (moving) { if (onLadderNow()) { pendingStop = true; log("자동 재생 정지: 사다리에서 내려선 뒤 멈춤"); } else abortActions(); }
     render(); return; }
-  if (autoHold) { setAuto(true); log("자동 재생 이어서 진행"); render(); return; }
+  /* resume only if something is left (all steps may have been finished by hand meanwhile); a pending ladder stop no longer applies */
+  if (autoHold && STEPS[mode].some((s) => !s.done())) { pendingStop = false; setAuto(true); log("자동 재생 이어서 진행"); render(); return; }
   resetScene(mode); log("전체 자동 재생: 표준 순서대로 진행", "g");
   if (currentView !== "fp") goView("follow");
   setAuto(true); autoWait = 0.8; render();
