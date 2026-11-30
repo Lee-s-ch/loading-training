@@ -1868,7 +1868,9 @@ function poseContacts(ladder, holdingLever) {
       const start = side === "R" ? (up ? 0 : 45) : (up ? 30 : 15);
       if (THREE.MathUtils.euclideanModulo(phase - start, 60) < 12) continue;
       const y = YB.bones["h" + side].getWorldPosition(V(0, 0, 0)).y;
-      handContact(side, V(LADDER_X, y, LADDER_Z + (side === "L" ? 0.13 : -0.13)), near);
+      /* hands on the stiles themselves (measured on tanker.glb: 0.175 m either side of the ladder centre); the stiles end
+         at 3.78 m, so near the top the hands hold the stile tops instead of reaching into the air above */
+      handContact(side, V(LADDER_X, Math.min(y, LADDER_RAIL_TOP), LADDER_Z + (side === "L" ? LADDER_STILE : -LADDER_STILE)), near);
     }
     for (const [i, side] of ["R", "L"].entries()) {
       const start = up ? (side === "R" ? 45 : 15) : (side === "R" ? 0 : 30);
@@ -1896,7 +1898,7 @@ function poseContacts(ladder, holdingLever) {
     }
   } else handContact(act?.left ? "L" : "R", target, weight, clip === "press_chest");
 }
-const RUNGS = [1.3, 1.6, 1.9, 2.2, 2.5, 2.8, 3.1, 3.4], LADDER_X = 6.23, LADDER_Z = -0.45;
+const RUNGS = [1.3, 1.6, 1.9, 2.2, 2.5, 2.8, 3.1, 3.4], LADDER_X = 6.23, LADDER_Z = -0.45, LADDER_RAIL_TOP = 3.74, LADDER_STILE = 0.175;
 function poseDriver(dt) {
   const walking = !!((act && act.walk) || manualMoving);
   const climbing = walking && act && act.walk && Math.abs(act.walk.y - driver.position.y) > 0.05 && Math.abs(act.walk.y - driver.position.y) > Math.hypot(act.walk.x - driver.position.x, act.walk.z - driver.position.z) * 0.8;
