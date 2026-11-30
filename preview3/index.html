@@ -1929,7 +1929,9 @@ function handContact(side, target, weight, point = false) {
 function smoothArms(dt) {
   /* without worker.glb the code-built driver is shown: its shoulders and elbows keep their own limit (12 rad/s) */
   if (!workerHands) { limitTurn([arms.L?.sh, arms.L?.el, arms.R?.sh, arms.R?.el], 12 * dt); return; }
-  limitTurn(Object.values(workerHands).flatMap((w) => [w.arm, w.forearm, w.hand]), 9 * dt);
+  /* legs too: an IK target that changes between two frames (first step down the ladder) straightened the knee 46 deg
+     in one frame; real legs stay under ~6 rad/s even walking */
+  limitTurn([...Object.values(workerHands).flatMap((w) => [w.arm, w.forearm, w.hand]), ...(workerFeet ?? []).flat()], 9 * dt);
 }
 function limitTurn(bones, cap) {
   for (const b of bones) {
@@ -1968,7 +1970,11 @@ function ladderContacts(phase, up, near) {
        stile or rung as he rose). Through the release bump the target goes from the old hold to the clip's own position
        and, in the second half (frames 8-12, the limb already near its next hold), from there to the new hold, so
        neither switch jumps */
-    const held = (key, l, free, snap) => { if (ladderGrip[key] === undefined || (p >= 8 && p < 12)) ladderGrip[key] = snap(free); return THREE.MathUtils.lerp(ladderGrip[key], free, l); };
+    /* the new hold is chosen once, on entering frames 8-12: re-choosing it every frame switched the foot's rung the
+       moment it passed half way between two rungs, and the foot and knee jumped 15-30 cm */
+    const held = (key, l, free, snap) => { const late = p >= 8 && p < 12, foot = key[0] === "f"; /* hands slide on the stile: they keep following */
+      if (ladderGrip[key] === undefined || (late && (!foot || !ladderGrip[key + "_late"]))) ladderGrip[key] = snap(free);
+      ladderGrip[key + "_late"] = late; return THREE.MathUtils.lerp(ladderGrip[key], free, l); };
     const toStep = (y) => LADDER_STEPS.reduce((b, s) => (Math.abs(s + ANKLE_UP - y) < Math.abs(b + ANKLE_UP - y) ? s : b)) + ANKLE_UP;
     for (const side of ["R", "L"]) {
       const l = lift(side === "R" ? (up ? 0 : 48) : (up ? 46 : 33)); /* hand release frames: LADDER["hands"] */
@@ -2010,6 +2016,7 @@ function poseWorkContacts(holdingLever) {
   } else handContact(act?.left ? "L" : "R", target, weight, clip === "press_chest");
 }
 const RUNGS = [1.3, 1.6, 1.9, 2.2, 2.5, 2.8, 3.1, 3.4], LADDER_X = 6.23, LADDER_Z = -0.45, LADDER_RAIL_TOP = 3.74, LADDER_STILE = 0.175;
+let ladderOff = 0; /* eased climbing offset: switching it in one frame moved the whole body 10 cm at the top and the foot of the ladder */
 function poseDriver(dt) {
   const walking = !!((act && act.walk) || manualMoving);
   const climbing = walking && act && act.walk && Math.abs(act.walk.y - driver.position.y) > 0.05 && Math.abs(act.walk.y - driver.position.y) > Math.hypot(act.walk.x - driver.position.x, act.walk.z - driver.position.z) * 0.8;
@@ -2022,9 +2029,9 @@ function poseDriver(dt) {
   if (onLadder) {
     let r = -Math.PI / 2 - driver.rotation.y; r = Math.atan2(Math.sin(r), Math.cos(r)); driver.rotation.y += r * k;
   }
-  const ladderOffset = ladder === "ladder_up" ? 0.10 : ladder ? 0.06 : 0;
-  rig.position.x = ladderOffset * Math.cos(driver.rotation.y);
-  rig.position.z = ladderOffset * Math.sin(driver.rotation.y);
+  ladderOff += ((ladder === "ladder_up" ? 0.10 : ladder ? 0.06 : 0) - ladderOff) * Math.min(1, dt * 8);
+  rig.position.x = ladderOff * Math.cos(driver.rotation.y);
+  rig.position.z = ladderOff * Math.sin(driver.rotation.y);
   if (onLadder && !ladder) {
     // hands on rungs above the shoulders, feet on rungs (or the bumper) below, alternating with height
     const y = driver.position.y, ph = Math.floor(y / 0.3) % 2, shY = y + 1.39;
