@@ -314,8 +314,9 @@ async function runSession(kind) {
     leaveSim(); poke(); return showHome();
   }
   const score = Math.round((100 * firstTry) / total);
-  let saved = null, err = "";
-  try { saved = await rpc("record_attempt", { p_token: token, p_kind: kind, p_score: kind === "exam" ? score : null, p_mistakes: mistakes }); }
+  const rec = { p_token: token, p_kind: kind, p_score: kind === "exam" ? score : null, p_mistakes: mistakes };
+  let err = "";
+  try { await rpc("record_attempt", rec); }
   catch (e) { err = errText(e); }
   leaveSim(); poke();
   const passed = kind === "exam" && score >= PASS;
@@ -324,15 +325,20 @@ async function runSession(kind) {
     <div class="result ${passed ? "pass" : "fail"}"><span class="ring" style="--p:${score}"><span class="score">${score}<small>점</small></span></span><div><b>${passed ? "합격" : "불합격"}</b><small>합격 기준 ${PASS}점</small></div></div>
     <p class="lead">${passed ? (err ? "합격 점수입니다. 다만 기록이 저장되지 않아 합격으로 인정되지 않을 수 있습니다. 출하장 사무실(관리자)에 알려 주세요." : "수고하셨습니다. 합격 기록이 저장되었습니다.") : `${PASS}점 이상이면 합격입니다. 교육을 한 번 더 받고 다시 도전하세요.`}</p>
     ${mistakes.length ? `<p>틀린 단계: ${esc(mistakes.join(", "))}</p>` : "<p>모든 단계를 한 번에 맞혔습니다.</p>"}
-    ${err ? `<p class="msg">${esc(err)} 결과가 저장되지 않았습니다.</p>` : ""}
+    ${err ? `<p class="msg">${esc(err)} 결과가 저장되지 않았습니다.</p><button class="big ghost" id="retry" type="button">다시 저장</button>` : ""}
     <button class="big primary" id="home" type="button">처음 화면으로</button>` : `
     ${hero("교육 완료", "수고하셨습니다")}
     <p class="lead">${esc(modeName(me.fuel))} 순서를 끝까지 마쳤습니다. 준비되면 시험을 보세요.</p>
-    ${err ? `<p class="msg">${esc(err)} 기록이 저장되지 않았습니다.</p>` : ""}
+    ${err ? `<p class="msg">${esc(err)} 기록이 저장되지 않았습니다.</p><button class="big ghost" id="retry" type="button">다시 저장</button>` : ""}
     <button class="big primary" id="home" type="button">처음 화면으로</button>`);
   say(kind === "exam" ? `${score}점, ${passed ? "합격입니다" : "불합격입니다"}.` : "교육을 마쳤습니다.");
   $a("#home").onclick = showHome;
-  if (saved == null && !err) return;
+  const retry = $a("#retry"); // a network blip at the end must not cost a passed exam: save the same record again
+  if (retry) retry.onclick = async () => {
+    busyBtn(retry, true);
+    try { await rpc("record_attempt", rec); retry.remove(); if (passed) $a(".lead").textContent = "수고하셨습니다. 합격 기록이 저장되었습니다."; msg("기록을 저장했습니다.", true); }
+    catch (e) { busyBtn(retry, false); msg(`${errText(e)} 결과가 저장되지 않았습니다.`); }
+  };
 }
 
 // ---------- admin ----------
@@ -396,7 +402,7 @@ async function openFree() {
 let adminTimer = 0;
 async function loadDrivers() {
   clearInterval(adminTimer);
-  adminTimer = setInterval(() => { if (!app.hidden && app.classList.contains("wide") && tab !== "history" && tab !== "stats" && !document.querySelector("#tabBody form")) loadDrivers(); }, 15000);
+  adminTimer = setInterval(() => { if (!app.hidden && app.classList.contains("wide") && tab !== "history" && tab !== "stats" && !document.querySelector("#tabBody form, #tabBody [data-sure='1']")) loadDrivers(); }, 15000);
   try { drivers = (await rpc("admin_drivers", { p_token: token })).filter((d) => d.role !== "admin"); renderTab(); }
   catch (e) { if (e.message === "session_expired") return logout(); msg(errText(e)); }
 }
