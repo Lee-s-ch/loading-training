@@ -1504,7 +1504,7 @@ const ARM_END = V(0, 0, 0);
 let armKey = "";
 /* bottom hoses are moved one at a time by hand: held = the hose in the driver's right hand, k[i] = a hose already
    set down at its other end while the pair as a whole (T.arm) has not switched yet */
-const hoseHold = { held: null, k: [null, null] };
+const hoseHold = { held: null, k: [null, null], restore: null };
 function updateArm() {
   const k = ease(T.arm.k);
   const key = mode + k + hoseHold.k.join() + (hoseHold.held === null ? "" : keyOf(rightPalm()));
@@ -2136,11 +2136,13 @@ function hoseCarry(on) {
     const from = on ? H[i].a : H[i].b, to = on ? H[i].b : H[i].a;
     seq.push(...at(S.couplers, from, () => {
       if (!on && i === 0) { A.arm(false); T.arm.k = 0; hoseHold.k = [1, 1]; }
+      if (i === 0) hoseHold.restore = !on; /* what a stop in the middle puts back: coupled (true) or both hoses home (false) */
       hoseHold.held = i;
     }, { action: "arm", byHeight: true, target: () => hoseEnds[i].getWorldPosition(V(0, 0, 0)) }));
     seq.push(...at(S.couplers, to, () => {
       hoseHold.held = null; hoseHold.k[i] = on ? 1 : null;
       if (on && i === 1) { A.arm(true); T.arm.k = 1; hoseHold.k = [null, null]; }
+      if (i === 1) hoseHold.restore = null;
       render();
     }, { action: "arm", byHeight: true, target: () => to.clone() }));
   }
@@ -2179,7 +2181,7 @@ const B = { // one self-checking move per piece of work
   vapor: (on) => dyn(() => (T.vapor.on === on ? [] : [down(), ...carry("vapor", on, A.vapor), wait(0.5)])),
   ready: () => dyn(() => (state.ready || state.loading || state.loaded ? [] : [up(), ...at(S.topStand, upperButton(), A.ulc, { action: "ready", clip: WORK_CLIPS.button })])),
   lever: () => dyn(() => (state.loading || state.loaded || !state.ready ? [] : at(S.topStand, armHandle(), A.lever, { action: "lever", stance: "lever_pull" }))),
-  stop: () => now_(() => stopLoad("?? ??")),
+  stop: () => now_(() => stopLoad("출하 종료")),
   home: () => dyn(() => [down(), go(HOME), face(V(10, 0, -2.25))]),
 };
 const pre = (cond) => state.loaded || cond;        // set-up steps stay ticked once loading is over
@@ -2214,10 +2216,33 @@ function runStep(i) {
 }
 // play every step in order, waiting out the loading itself
 let autoplay = false, autoWait = 0, autoLast = -1;
+/* Stop = stop now and hand over control: the step in progress is dropped where it is (it used to run to its end),
+   a part in the hand goes back to where it was picked up, and the keys move the driver again. On the ladder he first
+   finishes the climb or descent (pendingStop). The button then continues with the next unfinished step (autoHold). */
+let autoHold = false, pendingStop = false;
 const autoBtn = $("auto");
-function setAuto(on) { autoplay = on; autoLast = -1; autoBtn.textContent = on ? "■ 자동 재생 정지" : "▶ 전체 자동 재생"; autoBtn.setAttribute("aria-pressed", String(on)); }
+function setAuto(on) { autoplay = on; autoLast = -1; if (on) autoHold = false;
+  autoBtn.textContent = on ? "■ 자동 재생 정지" : autoHold ? "▶ 이어서 재생" : "▶ 전체 자동 재생"; autoBtn.setAttribute("aria-pressed", String(on)); }
+/* "on the ladder" = anywhere he could not walk from: neither on the ground nor on the walkable deck */
+const onLadderNow = () => !(driver.position.y < 0.3 /* ground, incl. the 16 cm island curb */ || (driver.position.y > TOPY - 0.05 && onDeck(driver.position)));
+function abortActions() {
+  queue.length = 0; act = null; state.running = -1; state.reach = state.reachL = false; look.target = null; pendingStop = false;
+  for (const t of Object.values(T)) if (t.held) { t.held = false; t.k = t.on ? 1 : 0; } /* a part in the hand goes back where it was */
+  if (hoseHold.restore != null || hoseHold.held !== null) {
+    if (hoseHold.restore) { A.arm(true); T.arm.k = 1; }
+    hoseHold.held = null; hoseHold.k = [null, null]; hoseHold.restore = null;
+  }
+  state.onTop = driver.position.y > TOPY - 0.1; /* stopped right after the climb or the descent: where he actually stands */
+  log("자동 재생 정지: 진행 중이던 동작을 멈춤, 직접 조작 가능"); render();
+}
 autoBtn.addEventListener("click", () => {
-  if (autoplay) { setAuto(false); return; }
+  if (autoplay) { const moving = busy();
+    /* stopped in the pause between two steps: nothing is running, but finished steps must not be reset on resume */
+    autoHold = moving || (STEPS[mode].some((s) => s.done()) && STEPS[mode].some((s) => !s.done())); setAuto(false);
+    if (moving) { if (onLadderNow()) { pendingStop = true; log("자동 재생 정지: 사다리에서 내려선 뒤 멈춤"); } else abortActions(); }
+    render(); return; }
+  /* resume only if something is left (all steps may have been finished by hand meanwhile); a pending ladder stop no longer applies */
+  if (autoHold && STEPS[mode].some((s) => !s.done())) { pendingStop = false; setAuto(true); log("자동 재생 이어서 진행"); render(); return; }
   resetScene(mode); log("전체 자동 재생: 표준 순서대로 진행", "g");
   if (currentView !== "fp") goView("follow");
   setAuto(true); autoWait = 0.8; render();
@@ -2411,7 +2436,7 @@ labelsEl.addEventListener("wheel", onWheel, { passive: false }); // over an equi
 
 // ---------- reset / mode ----------
 function resetScene(m) {
-  queue.length = 0; act = null; setAuto(false);
+  queue.length = 0; act = null; autoHold = false; pendingStop = false; hoseHold.restore = null; setAuto(false);
   if (typeof clearFx === "function") { clearFx(); scen.on = false; scen.cap = ""; bannerEl.hidden = true; $("fireA").setAttribute("aria-pressed", "false"); $("fireB").setAttribute("aria-pressed", "false"); }
   mode = m;
   document.querySelector(`input[name="mode"][value="${m}"]`).checked = true;
@@ -2643,7 +2668,7 @@ const ITEMS = [
   } },
   { id: "ladder", meshes: () => ladderMeshes, pos: () => (state.onTop ? S.deck : V(6.22, 1.0, -0.45)), avail: () => {
     if (mode !== "top") return { label: "하부 출하: 유조차 위에 오르지 않습니다", blocked: true };
-    if (state.onTop) return state.loading ? { label: "출하 중: 먼저 출하를 끝내세요", blocked: true } : { label: "사다리 내려가기", run: () => queue.push(...descendSeq().slice(0, 7)) };
+    if (state.onTop) return state.loading ? { label: "출하 중: 먼저 출하를 끝내세요", blocked: true } : { label: "사다리 내려가기", run: () => queue.push(...descendSeq().slice(0, -2)) }; /* all of the descent incl. "back on the ground"; not the unhook and the walk to the rear (a fixed count cut off the onTop reset when a step was added) */
     if (!state.harnessOn || !state.clipped) return { label: "안전벨트에 안전고리를 걸고 올라가세요", blocked: true };
     return { label: "후면 사다리 오르기", run: () => queue.push(...climbSeq()) };
   } },
@@ -2680,7 +2705,7 @@ const extMeshes = [], extNear = () => extMeshes.map((g) => g.userData.p).sort((a
 function fightFire() {
   if (!fx.fire.on || fx.spray || fx.fighting) return;
   if (act?.motion) state.reach = state.reachL = false;
-  queue.length = 0; act = null; setAuto(false); scen.on = false; setCap(""); fx.fighting = true;
+  queue.length = 0; act = null; autoHold = false; pendingStop = false; hoseHold.restore = null; setAuto(false); scen.on = false; setCap(""); fx.fighting = true;
   log("화재 진압 우선: 가장 가까운 소화기로 이동", "w");
   queue.push(...(state.onTop ? descendSeq() : driver.position.y > 0.05 ? [walk(S.ladderFoot, 0.6, true), walk(S.rear)] : []), dyn(() => [walk(V(extNear().x, 0, -2.55), 2.4)]), now_(() => log("전용 소화기 확보")),
     face(fx.fire.src.clone()), now_(() => { state.reach = true; fx.spray = { t: 1.6, out: false }; log("전용 소화기 분사", "g"); }),
@@ -3502,6 +3527,7 @@ function frame(nowMs) {
   if (covered()) { last = nowMs; requestAnimationFrame(frame); return; } // nothing to see: no simulation, no drawing (saves phone battery)
   if (LOWEND && currentView === "free" && !tween && !fx.fire.on && !scen.on && !drive.on) goView("follow"); // a fire or demo close-up is over: back behind the driver
   const dt = Math.min(0.05, (nowMs - last) / 1000); last = nowMs;
+  if (pendingStop && !onLadderNow()) abortActions();
   stepAction(dt);
   sfx.update(state.loading && !state.paused, state.alarm, fx.fire.on);
   autoTick(dt);
