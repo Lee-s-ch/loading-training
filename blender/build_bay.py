@@ -1,5 +1,5 @@
 # Builds the static loading-bay scenery (island, piping, valves, maintenance stair/platform, bay frame)
-# at the same coordinates as preview/index.html. Three.js (x, y, z) -> Blender (x, -z, y).
+# at the same coordinates as preview3/index.html. Three.js (x, y, z) -> Blender (x, -z, y).
 # Run: blender -b -P blender/build_bay.py -- --render out_dir   (preview images only)
 import bpy, bmesh, math, sys, os
 from mathutils import Vector
@@ -264,7 +264,7 @@ if "--export" in args:
         for obj in (o, lite):
             floor_uv(obj)
             bake_vertices([obj])
-        parked = [] if "--no-parked" in args else parked_tanker(o, Path(ROOT)/"preview2/tex/tanker.glb")
+        parked = [] if "--no-parked" in args else parked_tanker(o, Path(ROOT)/"preview3/tex/tanker.glb")
     bpy.ops.object.select_all(action="DESELECT"); o.select_set(True); lite.select_set(True)
     if contact:
         for item in parked:

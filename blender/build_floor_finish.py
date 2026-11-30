@@ -72,7 +72,7 @@ def paint_surfaces(materials):
                     soles+=shape*(.55+.45*np.cos(t*182+abs(v)*55))*(.55+.45*rng.random())
             rgb*= (1-.19*soles-.085*path+n*.14+tooth+.06*pool)[:,:,None]
             # Carry the rack's baked contact into this material's albedo.
-            tex=Path(__file__).resolve().parents[1]/'preview2/tex/rack_surface.jpg'
+            tex=Path(__file__).resolve().parents[1]/'preview3/tex/rack_surface.jpg'
             rack=bpy.data.images.load(str(tex),check_existing=True)
             rack.colorspace_settings.name='Non-Color'
             w,h=rack.size
