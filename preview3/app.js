@@ -318,7 +318,7 @@ async function runSession(kind) {
   if (quit) {
     leaveSim(); poke();
     if (kind !== "exam") return showHome();
-    const stop = { p_token: token, p_kind: "exam", p_score: 0, p_mistakes: [...mistakes, `중단 (${doneSteps}/${steps.length}단계)`] };
+    const stop = { p_token: token, p_kind: "exam", p_score: 0, p_mistakes: [...mistakes, `중단 (${doneSteps}/${steps.length}단계)`], p_attempt_id: crypto.randomUUID() };
     try { await rpc("record_attempt", stop); return showHome(); }
     catch (e) { // the driver was told "0 points will be recorded": a failed save must not vanish silently
       screen(`${hero("시험 중단", "")}<p class="msg">${esc(errText(e))} 중단 기록(0점)이 저장되었는지 확인하지 못했습니다.</p>
@@ -330,7 +330,7 @@ async function runSession(kind) {
     }
   }
   const score = Math.round((100 * firstTry) / total);
-  const rec = { p_token: token, p_kind: kind, p_score: kind === "exam" ? score : null, p_mistakes: mistakes };
+  const rec = { p_token: token, p_kind: kind, p_score: kind === "exam" ? score : null, p_mistakes: mistakes, p_attempt_id: crypto.randomUUID() }; // one id per attempt: a retry after a lost answer is stored once
   let err = "";
   try { await rpc("record_attempt", rec); }
   catch (e) { err = errText(e); }
