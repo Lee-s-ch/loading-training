@@ -1214,7 +1214,21 @@ new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath("https://cdn.js
     const driverQ = sourceHands ? worldQ(driver) : null;
     for (const [side, hand] of Object.entries(hands)) {
       hand.hand.quaternion.copy(hand.rest);
-      if (!sourceHands) continue;
+      if (sourceHands) sourceHandPose(side, hand, driverQ);
+      /* The clip's hand flips through more than 90 degrees in a frame or two in places (turning a valve at 1.2 s and
+         1.8 s): the palm swung round and the IK dragged the wrist 8-15 cm with it. Forearm twist and wrist turn at most
+         0.1 / 0.15 rad per frame; this also eases the hand in and out of the clip's pose instead of snapping */
+      const share = hand.share ?? 0, s0 = hand.prevShare ?? share, s1 = s0 + THREE.MathUtils.clamp(share - s0, -0.1, 0.1);
+      if (s1) { _twistQ.setFromAxisAngle(UP, s1); hand.hand.parent.quaternion.multiply(_twistQ); }
+      hand.prevShare = s1; hand.share = 0;
+      if (hand.prevLocal) { const ang = hand.prevLocal.angleTo(hand.hand.quaternion);
+        if (ang > 0.15) hand.hand.quaternion.copy(hand.prevLocal.clone().slerp(hand.hand.quaternion, 0.15 / ang)); }
+      (hand.prevLocal ??= new THREE.Quaternion()).copy(hand.hand.quaternion);
+    }
+    head.scale.setScalar(currentView === "fp" ? 0.001 : 1);
+  };
+  const sourceHandPose = (side, hand, driverQ) => {
+    {
       const bind = YB.handBind[side];
       if (!hand.sourceToWorker) {
         const align = new THREE.Quaternion().setFromUnitVectors(UP.clone().applyQuaternion(bind), UP.clone().applyQuaternion(hand.bind));
@@ -1228,12 +1242,13 @@ new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath("https://cdn.js
       // wrist twist at most 45 degrees.
       const tw = hand.rest.clone().invert().multiply(hand.hand.quaternion);
       let a = 2 * Math.atan2(tw.y, tw.w); a = Math.atan2(Math.sin(a), Math.cos(a));
-      const share = THREE.MathUtils.clamp(0.6 * a, -1.2, 1.2), left = THREE.MathUtils.clamp(a - share, -0.78, 0.78) - (a - share);
-      _twistQ.setFromAxisAngle(UP, share); hand.hand.parent.quaternion.multiply(_twistQ);
-      hand.hand.quaternion.premultiply(_twistQ.invert());
+      const want = THREE.MathUtils.clamp(0.6 * a, -1.2, 1.2), s0 = hand.prevShare ?? 0;
+      const share = s0 + THREE.MathUtils.clamp(want - s0, -0.1, 0.1); /* the forearm takes it (rate-limited in the caller) */
+      const left = THREE.MathUtils.clamp(a - share, -0.78, 0.78) - (a - share);
+      hand.share = share;
+      hand.hand.quaternion.premultiply(_twistQ.setFromAxisAngle(UP, -share));
       if (left) hand.hand.quaternion.multiply(_twistQ.setFromAxisAngle(UP, left));
     }
-    head.scale.setScalar(currentView === "fp" ? 0.001 : 1);
   };
   workerHands = hands;
   workerFeet = ["Right", "Left"].map((side) => ["UpLeg", "Leg", "Foot"].map((name) => bones.get(side + name)));
@@ -1252,7 +1267,7 @@ new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath("https://cdn.js
 // tex/driver.glb holds an invisible Mixamo skeleton (X Bot) and its motion clips. The driver above keeps its look:
 // every frame its hips height, hands and feet follow the skeleton's (two-bone IK), so it moves like the clips.
 // If the file fails to load, the hand-built motion stays.
-const YB = { mixer: null, acts: {}, cur: "", seg: null, bones: null, rest: 0 };
+const YB = { mixer: null, acts: {}, cur: "", seg: null, bones: null, rest: 0, w: {}, fadeT: 0.25 };
 new GLTFLoader().load("tex/driver.glb", (g) => {
   const m = g.scene; m.scale.setScalar(0.0097); m.visible = false;
   driver.add(m);
@@ -1284,7 +1299,7 @@ new GLTFLoader().load("tex/driver.glb", (g) => {
   YB.mixer = new THREE.AnimationMixer(m);
   for (const c of g.animations) YB.acts[c.name] = YB.mixer.clipAction(c);
   YB.idle = YB.acts.idle_sym ? "idle_sym" : "idle"; /* symmetric stand when the clip file has it */
-  YB.acts[YB.idle].play(); YB.cur = YB.idle; YB.mixer.update(0);
+  YB.acts[YB.idle].play(); YB.cur = YB.idle; YB.w = { [YB.idle]: 1 }; YB.mixer.update(0);
   // Shoulders are measured from the standing pose, not the T-pose: the clip's own lopsided idle shrug stays out and the
   // worker's symmetric shoulders move only by what a clip adds (raising, reaching).
   YB.neutralQ = new Map(["LeftShoulder", "RightShoulder"].map((n) => [n, byName.get(n)?.quaternion.clone()]));
@@ -1317,6 +1332,13 @@ function ybFollow(holdingLever, workClip, ladder) {
   if (!ladder && !workClip && ((state.reach && look.target) || holdingLever)) {
     arms.R.sh.rotation.y = 0; arms.R.el.rotation.y = 0;
   } else aim(arms.R.sh, arms.R.el, B_.aR, B_.eR, B_.hR);
+  /* switching between the reaching pose and the clip (taking the lever: the hand dropped 19 cm in a frame) or a clip's
+     own fast flip: shoulders and elbows turn at most 0.2 rad per frame */
+  for (const s of ["L", "R"]) for (const j of [arms[s].sh, arms[s].el]) {
+    const prev = j.userData.prevQ;
+    if (prev) { const ang = prev.angleTo(j.quaternion); if (ang > 0.2) j.quaternion.copy(prev.clone().slerp(j.quaternion, 0.2 / ang)); }
+    (j.userData.prevQ ??= new THREE.Quaternion()).copy(j.quaternion);
+  }
   aim(legs[0], knees[0], B_.uR, B_.kR, B_.fR);
   aim(legs[1], knees[1], B_.uL, B_.kL, B_.fL);
   for (let i = 0; i < 2; i++) {
@@ -1331,19 +1353,38 @@ function ybPlay(name, { loop = true, ts = 1, time = null, fade = 0.25, restart =
     if (time !== null) a.time = time;
     return;
   }
-  const prev = YB.acts[YB.cur];
-  a.reset(); a.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce); a.clampWhenFinished = true; a.timeScale = ts;
+  /* Weights are blended by ybWeights, not by three's fadeIn/fadeOut: switching again while a fade is still running
+     (idle for two frames between walks, a ladder segment ending) left the weights summing to less than 1 and the
+     mixer filled the rest with the bind pose, so hands and feet jumped up to 0.3 m in one frame. A clip that is
+     still fading out keeps its time when it comes back. */
+  if (restart || !(YB.w[name] > 0)) a.reset();
+  a.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce); a.clampWhenFinished = true; a.timeScale = ts;
   if (time !== null) a.time = time;
-  a.setEffectiveWeight(1); a.fadeIn(fade).play(); if (prev && prev !== a) prev.fadeOut(fade);
-  YB.cur = name;
+  a.play(); YB.w[name] = YB.w[name] ?? 0; YB.fadeT = fade; YB.cur = name;
+  if (!fade) for (const n of Object.keys(YB.w)) YB.w[n] = n === name ? 1 : 0;
+}
+function ybWeights(dt) {
+  const step = YB.fadeT > 0 ? dt / YB.fadeT : 1;
+  for (const n of Object.keys(YB.w)) YB.w[n] = n === YB.cur ? Math.min(1, YB.w[n] + step) : Math.max(0, YB.w[n] - step);
+  const sum = Object.values(YB.w).reduce((s, v) => s + v, 0) || 1;
+  for (const [n, w] of Object.entries(YB.w)) {
+    const a = YB.acts[n];
+    if (w <= 0 && n !== YB.cur) { a.stop(); delete YB.w[n]; continue; }
+    a.setEffectiveWeight(w / sum); /* always sums to 1 */
+  }
 }
 function ladderClip(onLadder) {
-  if (!onLadder || !act?.walk) return null;
-  const dy = act.walk.y - driver.position.y;
+  /* between two climbing legs (act already done, next one not started) look at the next queued walk, so the climb
+     is not cut by a frame of standing or walking pose */
+  const w = act ? act.walk : queue[0]?.walk;
+  if (!onLadder || !w) return null;
+  const dy = w.y - driver.position.y;
   /* the whole climb uses the climbing clip: ground -> bumper step -> rungs -> deck edge, and back down,
      so he never rises or sinks in the standing pose */
-  const name = dy > 0.01 && [S.ladderMount, S.ladderTop, S.ladderLip].includes(act.walk) ? "ladder_up"
-    : dy < -0.01 && [S.ladderTop, S.ladderMount, S.ladderFoot].includes(act.walk) ? "ladder_down" : null;
+  const ups = [S.ladderMount, S.ladderTop, S.ladderLip], downs = [S.ladderTop, S.ladderMount, S.ladderFoot];
+  let name = dy > 0.01 && ups.includes(w) ? "ladder_up" : dy < -0.01 && downs.includes(w) ? "ladder_down" : null;
+  /* the last centimetre of a leg: stay in the clip that brought him here */
+  if (!name && Math.abs(dy) <= 0.01 && (YB.cur === "ladder_up" ? ups : YB.cur === "ladder_down" ? downs : []).includes(w)) name = YB.cur;
   return name && YB.acts[name] ? name : null;
 }
 function ybPose(dt, walking, onLadder, ladder, holdingLever) {
@@ -1356,7 +1397,7 @@ function ybPose(dt, walking, onLadder, ladder, holdingLever) {
     // Subtract .085 m ankle clearance, sign by travel direction, then reduce mod .60: c = .135 m both ways.
     const c = 0.135, height = driver.position.y - RUNGS[0];
     const time = THREE.MathUtils.euclideanModulo(((up ? height : -height) + c) / 0.60 * 2.0, 2.0);
-    ybPlay(ladder, { ts: 0, time, fade: 0 });
+    ybPlay(ladder, { ts: 0, time, fade: YB.cur.startsWith("ladder_") ? 0 : 0.2 }); /* blend in from walking / standing */
   } else if (onLadder && !(walking && act?.walk && Math.abs(act.walk.y - driver.position.y) < 0.02)) {
     // Keep the existing procedural mount and exit legs.
     ybPlay(YB.idle);
@@ -1376,12 +1417,12 @@ function ybPose(dt, walking, onLadder, ladder, holdingLever) {
   } else if (walking) ybPlay("walk_sym", { ts: (act?.walk ? act.speed : 1.8) / 1.45 });
   else if (leverClip) ybPlay("lever_pull");
   else ybPlay(YB.idle);
+  ybWeights(dt);
   YB.mixer.update(dt);
   ybBody();
-  if (onLadder && !ladder) {
-    for (const sd of ["L", "R"]) { arms[sd].sh.rotation.y = 0; arms[sd].el.rotation.y = sd === "L" ? -0.45 : 0.45; }
-    for (let i = 0; i < 2; i++) { legs[i].rotation.y = 0; knees[i].rotation.y = 0; knees[i].children.find((c) => c.isGroup).quaternion.identity(); }
-  } else ybFollow(holdingLever, work || leverClip, ladder);
+  /* standing or stepping on the ladder follows the clip too (a fixed straight-arm, straight-leg pose here made the
+     limbs jump whenever he passed through it) */
+  ybFollow(holdingLever, work || leverClip, ladder);
 }
 
 // ---------- modes ----------
@@ -1751,7 +1792,7 @@ function stepAction(dt) {
   act.t += dt * speedUp;
   if (act.walk) {
     const d = act.walk.clone().sub(driver.position), dist = d.length(), step = act.speed * dt * speedUp;
-    if (!act.keep && Math.hypot(d.x, d.z) > 0.02) { let r = Math.atan2(d.x, d.z) - driver.rotation.y; r = Math.atan2(Math.sin(r), Math.cos(r)); driver.rotation.y += r * Math.min(1, dt * speedUp * 9); }
+    if (!act.keep && Math.hypot(d.x, d.z) > 0.02) { let r = Math.atan2(d.x, d.z) - driver.rotation.y; r = Math.atan2(Math.sin(r), Math.cos(r)); const turn = r * Math.min(1, dt * speedUp * 9), cap = 5 * dt * speedUp; /* at most ~290 deg/s: a big turn at the start of a walk snapped the whole body round 13 deg in one frame */ driver.rotation.y += THREE.MathUtils.clamp(turn, -cap, cap); }
     if (dist <= step) { driver.position.copy(act.walk); act = null; }
     else driver.position.addScaledVector(d.normalize(), step);
     gait += Math.min(dist, step) * 4.5; sfx.step(gait); // one stride cycle per ~1.4 m
@@ -1785,7 +1826,7 @@ function setWorldQ(o, q) {
 // keepWorld: how much the end bone keeps its world rotation (1 for feet: soles stay level; 0 for hands: the hand
 // follows the forearm, otherwise the wrist and forearm twist as the arm moves). The offset (palm/fingertip) is carried
 // in the end bone's frame, and two passes let it settle after the hand has turned with the arm.
-function contactIK(upper, lower, end, target, weight, offset = V(0, 0, 0), keepWorld = 1) {
+function contactIK(upper, lower, end, target, weight, offset = V(0, 0, 0), keepWorld = 1, prefPole = null) {
   const base = [upper, lower, end].map((o) => o.quaternion.clone());
   const endQ = worldQ(end);
   const offLocal = offset.clone().applyQuaternion(endQ.clone().invert());
@@ -1806,6 +1847,18 @@ function contactIK(upper, lower, end, target, weight, offset = V(0, 0, 0), keepW
       pole.copy(DOWN).applyQuaternion(worldQ(rig));
       pole.addScaledVector(line, -pole.dot(line));
       if (pole.lengthSq() < 1e-8) pole.set(1, 0, 0).addScaledVector(line, -line.x);
+    }
+    if (prefPole) {
+      /* a nearly straight arm has no clear elbow side, and the clip's own slight bend could point it backward: the
+         elbow then flipped or bent the wrong way (turning a valve). Lean on the natural elbow side (down, out, back)
+         when the bend is small or points against it */
+      const pp = prefPole.clone().addScaledVector(line, -prefPole.dot(line));
+      if (pp.lengthSq() > 1e-8) {
+        pp.normalize(); const bend = pole.length() / l1; pole.normalize();
+        const s = THREE.MathUtils.smoothstep(bend, 0.12, 0.4) * THREE.MathUtils.smoothstep(pole.dot(pp), -0.6, 0.2);
+        pole.multiplyScalar(s).addScaledVector(pp, 1 - s);
+        if (pole.lengthSq() < 1e-8) pole.copy(pp);
+      }
     }
     pole.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(line, axis)).normalize();
     const along = (l1 * l1 - l2 * l2 + d * d) / (2 * d);
@@ -1850,47 +1903,89 @@ function handContact(side, target, weight, point = false) {
     const wrist = w.hand.getWorldPosition(V(0, 0, 0));
     const offset = point ? indexTip(w).sub(wrist)
       : w.middle.getWorldPosition(V(0, 0, 0)).sub(wrist).setLength(0.09);
-    contactIK(w.arm, w.forearm, w.hand, target, weight, offset, 0);
+    const elbowSide = V(side === "L" ? 0.5 : -0.5, -1, -0.4).applyQuaternion(worldQ(driver)); /* down, outward, a little back */
+    contactIK(w.arm, w.forearm, w.hand, target, weight, offset, 0, elbowSide);
   } else {
     const a = arms[side];
     const offset = V(0, point ? -0.12 : -0.09, 0).applyQuaternion(worldQ(a.hand));
     contactIK(a.sh, a.el, a.hand, target, weight, offset);
   }
 }
+/* last line of defence after the hand IK: the solver can settle on a different elbow or palm turn from one frame to the
+   next (a 10-13 cm jump of hand and elbow near the end of a valve turn). The visible arm, forearm and hand turn at most
+   0.15 rad per frame (about 500 deg/s, faster than any move in the clips), so such a switch is spread over a few frames */
+function smoothArms() {
+  if (!workerHands) return;
+  for (const w of Object.values(workerHands)) for (const b of [w.arm, w.forearm, w.hand]) {
+    const prev = b.userData.prevQ;
+    if (prev) { const ang = prev.angleTo(b.quaternion); if (ang > 0.15) b.quaternion.copy(prev.clone().slerp(b.quaternion, 0.15 / ang)); }
+    (b.userData.prevQ ??= new THREE.Quaternion()).copy(b.quaternion);
+    b.updateMatrixWorld(true);
+  }
+}
+const ladderGrip = {}; /* latched heights of the gripping hands and standing feet, per limb */
+const LADDER_STEPS = [0, 0.93, ...[1.3, 1.6, 1.9, 2.2, 2.5, 2.8, 3.1, 3.4]], ANKLE_UP = 0.085; /* ground, bumper step, rungs */
 function poseContacts(ladder, holdingLever) {
-  if (ladder) {
-    const phase = YB.acts[ladder].time * 30;
-    const up = ladder === "ladder_up";
+  /* the climbing clip blends in and out (ybWeights); the hands and feet on the ladder follow that same weight, so they
+     leave the stiles and rungs gradually at the top and bottom instead of snapping to the next pose */
+  const lad = ladder || ["ladder_up", "ladder_down"].find((n) => YB.w[n] > 0);
+  if (!lad) for (const k of Object.keys(ladderGrip)) delete ladderGrip[k];
+  if (lad) {
+    const phase = YB.acts[lad].time * 30;
+    const up = lad === "ladder_up";
     /* stepping onto / off the ladder he is still up to 0.7 m from it: reach for rails and rungs only as he closes in */
-    const near = 1 - THREE.MathUtils.smoothstep(Math.abs(driver.position.x - LADDER_X), 0.4, 0.62);
-    if (near <= 0) return;
+    const near = (1 - THREE.MathUtils.smoothstep(Math.abs(driver.position.x - LADDER_X), 0.4, 0.62)) * Math.min(1, YB.w[lad] ?? 0);
+    if (near > 0) ladderContacts(phase, up, near);
+    if (ladder) return;
+  }
+  poseWorkContacts(holdingLever);
+}
+function ladderContacts(phase, up, near) {
+  {
+    /* release window of a hand or foot (12 of 60 frames per cycle) as a smooth 0..1..0 bump. Switching the IK off
+       there made the limb jump to the clip's own position (hands up to 0.8 m near the top, where the stile ends) */
+    let p = 0;
+    const lift = (start) => { p = THREE.MathUtils.euclideanModulo(phase - start, 60);
+      return p >= 12 ? 0 : THREE.MathUtils.smoothstep(p, 0, 4) * (1 - THREE.MathUtils.smoothstep(p, 8, 12)); };
+    const away = Math.sign(driver.position.x - LADDER_X) || 1;
+    /* A gripping hand / standing foot stays where it took hold (it used to follow the clip's height and slid along the
+       stile or rung as he rose). Through the release bump the target goes from the old hold to the clip's own position
+       and, in the second half (frames 8-12, the limb already near its next hold), from there to the new hold, so
+       neither switch jumps */
+    const held = (key, l, free, snap) => { if (ladderGrip[key] === undefined || (p >= 8 && p < 12)) ladderGrip[key] = snap(free); return THREE.MathUtils.lerp(ladderGrip[key], free, l); };
+    const toStep = (y) => LADDER_STEPS.reduce((b, s) => (Math.abs(s + ANKLE_UP - y) < Math.abs(b + ANKLE_UP - y) ? s : b)) + ANKLE_UP;
     for (const side of ["R", "L"]) {
-      const start = side === "R" ? (up ? 0 : 45) : (up ? 30 : 15);
-      if (THREE.MathUtils.euclideanModulo(phase - start, 60) < 12) continue;
-      const y = YB.bones["h" + side].getWorldPosition(V(0, 0, 0)).y;
+      const l = lift(side === "R" ? (up ? 0 : 45) : (up ? 30 : 15));
+      const y = held("h" + side, l, Math.min(YB.bones["h" + side].getWorldPosition(V(0, 0, 0)).y, LADDER_RAIL_TOP), (v) => v);
       /* hands on the stiles themselves (measured on tanker.glb: 0.175 m either side of the ladder centre); the stiles end
-         at 3.78 m, so near the top the hands hold the stile tops instead of reaching into the air above */
-      handContact(side, V(LADDER_X, Math.min(y, LADDER_RAIL_TOP), LADDER_Z + (side === "L" ? LADDER_STILE : -LADDER_STILE)), near);
+         at 3.78 m, so near the top the hands hold the stile tops instead of reaching into the air above. A releasing
+         hand moves up or down the stile a few centimetres off it instead of letting go into the air */
+      handContact(side, V(LADDER_X + away * 0.06 * l, y, LADDER_Z + (side === "L" ? LADDER_STILE : -LADDER_STILE)), near);
     }
     for (const [i, side] of ["R", "L"].entries()) {
-      const start = up ? (side === "R" ? 45 : 15) : (side === "R" ? 0 : 30);
-      if (THREE.MathUtils.euclideanModulo(phase - start, 60) < 12) continue;
-      const y = YB.bones["f" + side].getWorldPosition(V(0, 0, 0)).y;
+      const l = lift(up ? (side === "R" ? 45 : 15) : (side === "R" ? 0 : 30));
+      const y = held("f" + side, l, YB.bones["f" + side].getWorldPosition(V(0, 0, 0)).y, toStep); /* standing foot on its rung */
       const target = V(LADDER_X + 0.09, y, LADDER_Z + (side === "R" ? -0.10 : 0.10));
       const [upper, lower, foot] = workerFeet?.[i] ?? [legs[i], knees[i], knees[i].children.find((o) => o.isGroup)];
-      contactIK(upper, lower, foot, target, near);
+      contactIK(upper, lower, foot, target, near * (1 - 0.5 * l)); /* a stepping foot eases partly off the rung and back on */
     }
-    return;
   }
+}
+function poseWorkContacts(holdingLever) {
   const clip = act?.motion ?? (holdingLever && !act?.walk && !manualMoving ? "lever_pull" : null);
   const window = HAND_IK[clip];
   if (!window && clip !== "crouch_work" && clip !== "lever_pull") return;
   const time = act?.reverse ? act.duration - act.t : act?.t ?? 0;
   const weight = window
     ? THREE.MathUtils.smoothstep(time, window[0], window[1]) * (1 - THREE.MathUtils.smoothstep(time, window[2], window[3]))
-    : clip === "crouch_work" ? 0.8 : 1;
+    : (clip === "crouch_work" ? 0.8 : 1) * (YB.mixer ? Math.min(1, YB.w[clip] ?? 0) : 1); /* no window: ease in with the clip (taking the lever jumped 12 cm) */
   if (!weight) return;
-  const target = act?.target?.() ?? (clip === "lever_pull" ? lever.getWorldPosition(V(0, 0, 0)) : look.target);
+  /* after the contact a picked-up part hangs from the palm, so its position as the target made the hand chase itself
+     (shaking up to 15 cm a frame): from the contact on, keep the last target from before it */
+  if (act && act._hadContact === undefined) act._hadContact = act.contact != null;
+  /* (the contact is cleared once it has fired, so "before the contact" = contact still pending and not reached) */
+  if (act?.target && (!act._hadContact || (act.contact != null && act.t < act.contact) || !act._tgt)) act._tgt = act.target();
+  const target = act?._tgt ?? (clip === "lever_pull" ? lever.getWorldPosition(V(0, 0, 0)) : look.target);
   if (!target) return;
   if (clip === "bend_place") {
     for (const side of ["R", "L"]) {
@@ -3514,6 +3609,7 @@ function frame(nowMs) {
   updatePlug(); updateArm(); if (mode === "bottom") updateVapor();
   updateWorkerBones?.();
   poseContacts(ladder, holdingLever);
+  smoothArms();
   if (T.chock.held) chock.position.copy(posOf(T.chock)); /* follow this frame's hand, not last frame's */
   if (T.plug.held) updatePlug();
   if (hoseHold.held !== null) updateArm();
