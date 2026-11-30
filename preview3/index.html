@@ -1424,7 +1424,7 @@ function ybPose(dt, walking, onLadder, ladder, holdingLever) {
     const time = act.reverse ? Math.max(0, dur - act.t) : Math.min(dur, act.t);
     work.paused = false;
     work.time = time - ts * dt;
-  } else if (walking) ybPlay("walk_sym", { ts: (act?.walk ? act.speed : 1.8) / 1.45 });
+  } else if (walking) ybPlay("walk_sym", { ts: (act?.walk ? act.speed : 1.8) / 1.45 * (act?.keep ? -1 : 1) }); /* stepping back (keep = no turning): play the walk backwards, not a moonwalk */
   else if (leverClip) ybPlay("lever_pull");
   else ybPlay(YB.idle);
   ybWeights(dt);
