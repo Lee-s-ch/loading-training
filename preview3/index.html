@@ -1196,7 +1196,7 @@ new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath("https://cdn.js
     bn.sub(bx.copy(dir).multiplyScalar(bn.dot(dir))).normalize();
     basis.makeBasis(dir, bn, bx.crossVectors(dir, bn)).multiply(m.restInv);
     full.setFromRotationMatrix(basis); return Math.min(1, (len - 0.02) / 0.2); };
-  updateWorkerBones = () => {
+  updateWorkerBones = (dt = 1 / 60) => {
     // Work in rig space; parent-first order lets each child see its parent's newly posed orientation.
     rig.getWorldQuaternion(rigQ).invert();
     copyClip();
@@ -1224,7 +1224,7 @@ new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath("https://cdn.js
     const driverQ = sourceHands ? worldQ(driver) : null;
     for (const [side, hand] of Object.entries(hands)) {
       hand.hand.quaternion.copy(hand.rest);
-      if (sourceHands) sourceHandPose(side, hand, driverQ);
+      if (sourceHands) sourceHandPose(side, hand, driverQ, dt);
       /* the forearm takes its share of the clip's wrist twist (rate-limited in sourceHandPose); the hand's own turn is
          rate-limited later by smoothArms */
       const s1 = hand.share ?? 0;
@@ -1233,7 +1233,7 @@ new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath("https://cdn.js
     }
     head.scale.setScalar(currentView === "fp" ? 0.001 : 1);
   };
-  const sourceHandPose = (side, hand, driverQ) => {
+  const sourceHandPose = (side, hand, driverQ, dt) => {
     {
       const bind = YB.handBind[side];
       if (!hand.sourceToWorker) {
@@ -1249,7 +1249,7 @@ new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath("https://cdn.js
       const tw = hand.rest.clone().invert().multiply(hand.hand.quaternion);
       let a = 2 * Math.atan2(tw.y, tw.w); a = Math.atan2(Math.sin(a), Math.cos(a));
       const want = THREE.MathUtils.clamp(0.6 * a, -1.2, 1.2), s0 = hand.prevShare ?? 0;
-      const share = s0 + THREE.MathUtils.clamp(want - s0, -0.1, 0.1); /* the forearm takes it, at most 0.1 rad per frame */
+      const share = s0 + THREE.MathUtils.clamp(want - s0, -6 * dt, 6 * dt); /* the forearm takes it, at most 6 rad/s (0.1 per frame at 60 fps) */
       const left = THREE.MathUtils.clamp(a - share, -0.78, 0.78) - (a - share);
       hand.share = share;
       hand.hand.quaternion.premultiply(_twistQ.setFromAxisAngle(UP, -share));
@@ -1913,12 +1913,13 @@ function handContact(side, target, weight, point = false) {
 }
 /* last line of defence after the hand IK: the solver can settle on a different elbow or palm turn from one frame to the
    next (a 10-13 cm jump of hand and elbow near the end of a valve turn). The visible arm, forearm and hand turn at most
-   0.15 rad per frame (about 500 deg/s, faster than any move in the clips), so such a switch is spread over a few frames */
-function smoothArms() {
+   9 rad/s (about 500 deg/s, faster than any move in the clips; per second, so a slow phone or a 144 Hz screen gets the
+   same speed), so such a switch is spread over a few frames */
+function smoothArms(dt) {
   if (!workerHands) return;
   for (const w of Object.values(workerHands)) for (const b of [w.arm, w.forearm, w.hand]) {
     const prev = b.userData.prevQ;
-    if (prev) { const ang = prev.angleTo(b.quaternion); if (ang > 0.15) b.quaternion.copy(prev.clone().slerp(b.quaternion, 0.15 / ang)); }
+    if (prev) { const ang = prev.angleTo(b.quaternion); const cap = 9 * dt; if (ang > cap) b.quaternion.copy(prev.clone().slerp(b.quaternion, cap / ang)); }
     (b.userData.prevQ ??= new THREE.Quaternion()).copy(b.quaternion);
     b.updateMatrixWorld(true);
   }
@@ -2286,7 +2287,7 @@ const B = { // one self-checking move per piece of work
   vapor: (on) => dyn(() => (T.vapor.on === on ? [] : [down(), ...carry("vapor", on, A.vapor), wait(0.5)])),
   ready: () => dyn(() => (state.ready || state.loading || state.loaded ? [] : [up(), ...at(S.topStand, upperButton(), A.ulc, { action: "ready", clip: WORK_CLIPS.button })])),
   lever: () => dyn(() => (state.loading || state.loaded || !state.ready ? [] : at(S.topStand, armHandle(), A.lever, { action: "lever", stance: "lever_pull" }))),
-  stop: () => now_(() => stopLoad("?? ??")),
+  stop: () => now_(() => stopLoad("출하 종료")),
   home: () => dyn(() => [down(), go(HOME), face(V(10, 0, -2.25))]),
 };
 const pre = (cond) => state.loaded || cond;        // set-up steps stay ticked once loading is over
@@ -3644,9 +3645,9 @@ function frame(nowMs) {
   chock.position.copy(posOf(T.chock));
   driver.updateMatrixWorld(true);
   updatePlug(); updateArm(); if (mode === "bottom") updateVapor();
-  updateWorkerBones?.();
+  updateWorkerBones?.(dt);
   poseContacts(ladder, holdingLever);
-  smoothArms();
+  smoothArms(dt);
   if (harnessHold.held) updateRackHarness();
   if (T.chock.held) chock.position.copy(posOf(T.chock)); /* follow this frame's hand, not last frame's */
   if (T.plug.held) updatePlug();
