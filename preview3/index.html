@@ -979,6 +979,16 @@ const rackMat = M(0xb7322a);
 for (const x of [-0.08, 0.08]) box(0.035, 0.6, 0.012, rackMat, V(x, 1.3, 0.03), rackHarness);
 { const rb = mesh(new THREE.TorusGeometry(0.16, 0.018, 8, 28), rackMat, V(0, 1.02, 0.03), rackHarness); rb.rotation.x = Math.PI / 2; }
 const RACK_POS = V(6.2, 1.25, -3.02);
+/* the harness is taken off the rack by its shoulder straps and carried in the right hand while it is put on (and the
+   other way round when taking it off), instead of appearing on the body out of nowhere */
+const HARNESS_GRIP = V(6.2, 1.55, -3.02), HARNESS_GRIP_LOCAL = V(0, 1.55, 0.03), RACK_HOME = rackHarness.position.clone();
+const harnessHold = { held: false };
+function updateRackHarness() {
+  if (!harnessHold.held) { rackHarness.position.copy(RACK_HOME); rackHarness.rotation.y = 0; return; }
+  const yaw = driver.rotation.y - Math.PI; /* the straps keep facing him as they did on the rack */
+  rackHarness.rotation.y = yaw;
+  rackHarness.position.copy(rightPalm()).sub(HARNESS_GRIP_LOCAL.clone().applyAxisAngle(UP, yaw));
+}
 
 // ---------- top loading: lifeline rail, upper LC, loading arm ----------
 const islandCode = scene.children.slice(islandFrom).filter((o) => o.isMesh && o !== chock);
@@ -2249,6 +2259,18 @@ function carry(key, on, set) {
       { action: key, ...c.put, target: () => t[to].clone() }),
   ];
 }
+/* on: take the harness off the rack by its straps, step back holding it, put it on. off: step back from the rack, take
+   it off (it ends up in the right hand), hang it back on the rack */
+const RACK_BACK = V(6.2, 0, -1.7);
+function harnessSeq(on) {
+  const grab = (fn) => at(S.rack, HARNESS_GRIP, fn, { action: "rack", clip: WORK_CLIPS.valve, target: () => HARNESS_GRIP.clone() });
+  const wear = (fn) => [face(HARNESS_GRIP), ...workAt(RACK_POS, fn, { clip: on ? WORK_CLIPS.harnessOn : WORK_CLIPS.harnessOff })];
+  return on
+    ? [...grab(() => { harnessHold.held = true; render(); }), walk(RACK_BACK, 0.6, true),
+      ...wear(() => { harnessHold.held = false; A.harness(true); updateRackHarness(); })]
+    : [go(RACK_BACK), ...wear(() => { A.harness(false); harnessHold.held = true; render(); }),
+      ...grab(() => { harnessHold.held = false; updateRackHarness(); render(); })];
+}
 const B = { // one self-checking move per piece of work
   rod: () => dyn(() => (state.rod ? [] : [down(), ...at(S.rod, rodContact(S.rod), A.rod, { action: "rod", clip: WORK_CLIPS.rod })])),
   chock: (on) => dyn(() => (T.chock.on === on ? [] : [down(), ...carry("chock", on, A.chock)])),
@@ -2256,8 +2278,7 @@ const B = { // one self-checking move per piece of work
   lc: () => dyn(() => [down(), ...at(S.lc, lowerButton, A.lc, { action: "lc", clip: WORK_CLIPS.button })]),
   valves: (on) => dyn(() => (state.valves === on ? [] : [down(), ...at(S.valves, valveHandle.position, () => A.valves(on),
     { action: "valves", byHeight: true })])),
-  harness: (on) => dyn(() => (mode !== "top" || state.harnessOn === on ? [] : [down(), ...at(S.rack, RACK_POS, () => A.harness(on),
-    { clip: on ? WORK_CLIPS.harnessOn : WORK_CLIPS.harnessOff })])),
+  harness: (on) => dyn(() => (mode !== "top" || state.harnessOn === on ? [] : [down(), ...harnessSeq(on)])),
   clip: (on) => dyn(() => (mode !== "top" || state.clipped === on ? [] : [down(), ...(nearFoot() ? [] : [go(S.rear)]),
     ...at(S.ladderFoot, HOOK_REST, () => A.clip(on), { action: "clip", up: true, clip: WORK_CLIPS.hook }), ...(on ? [] : [walk(S.rear)])])),
   band: (on) => dyn(() => {
@@ -2309,10 +2330,15 @@ function runStep(i) {
 }
 // play every step in order, waiting out the loading itself
 let autoplay = false, autoWait = 0, autoLast = -1;
+/* stopping in the middle of a step used to let that step run to its end; now the driver freezes where he is
+   (autoHold) and the button offers to continue from there */
+let autoHold = false;
 const autoBtn = $("auto");
-function setAuto(on) { autoplay = on; autoLast = -1; autoBtn.textContent = on ? "■ 자동 재생 정지" : "▶ 전체 자동 재생"; autoBtn.setAttribute("aria-pressed", String(on)); }
+function setAuto(on) { autoplay = on; autoLast = -1; if (on) autoHold = false;
+  autoBtn.textContent = on ? "■ 자동 재생 정지" : autoHold ? "▶ 이어서 재생" : "▶ 전체 자동 재생"; autoBtn.setAttribute("aria-pressed", String(on)); }
 autoBtn.addEventListener("click", () => {
-  if (autoplay) { setAuto(false); return; }
+  if (autoplay) { autoHold = busy(); setAuto(false); if (autoHold) log("자동 재생 일시 정지: 이 자리에서 멈춤"); render(); return; }
+  if (autoHold) { setAuto(true); log("자동 재생 이어서 진행"); render(); return; }
   resetScene(mode); log("전체 자동 재생: 표준 순서대로 진행", "g");
   if (currentView !== "fp") goView("follow");
   setAuto(true); autoWait = 0.8; render();
@@ -2506,14 +2532,14 @@ labelsEl.addEventListener("wheel", onWheel, { passive: false }); // over an equi
 
 // ---------- reset / mode ----------
 function resetScene(m) {
-  queue.length = 0; act = null; setAuto(false);
+  queue.length = 0; act = null; autoHold = false; setAuto(false);
   if (typeof clearFx === "function") { clearFx(); scen.on = false; scen.cap = ""; bannerEl.hidden = true; $("fireA").setAttribute("aria-pressed", "false"); $("fireB").setAttribute("aria-pressed", "false"); }
   mode = m;
   document.querySelector(`input[name="mode"][value="${m}"]`).checked = true;
   Object.assign(state, FRESH);
   $("band-off").checked = true; ui.vehicle.checked = false; ui.fault.checked = false;
   for (const t of Object.values(T)) { t.on = false; t.k = 0; t.held = false; }
-  hoseHold.held = null; hoseHold.k = [null, null];
+  hoseHold.held = null; hoseHold.k = [null, null]; harnessHold.held = false; updateRackHarness();
   driver.position.copy(HOME); driver.rotation.y = Math.PI / 2; fp.yaw = driver.rotation.y; look.target = null;
   topOnly.visible = m === "top"; bottomOnly.visible = m === "bottom"; tTop.visible = m === "top"; tBot.visible = m === "bottom";
   resetDrive();
@@ -2729,7 +2755,7 @@ const ITEMS = [
     return label ? { label, run: () => doAct(lowerButton, A.lc, { action: "lc", clip: WORK_CLIPS.button }) } : { label: mode === "top" ? "하부 LC: 출하 과정 진행 중" : "LC: 출하 완료", blocked: true };
   } },
   { id: "valves", meshes: () => valves.children, pos: () => VALVE_POS, avail: () => mode === "top" && { label: state.valves ? "배수 · 격실 밸브 열기" : "배수 · 격실 밸브 차단", run: () => doAct(valveHandle.position, () => A.valves(!state.valves), { action: "valves", byHeight: true }) } },
-  { id: "rack", info: "life", meshes: () => rackHarness.children, pos: () => RACK_POS, avail: () => mode === "top" && !state.harnessOn && { label: "안전벨트(하네스) 착용", run: () => doAct(RACK_POS, () => A.harness(true), { clip: WORK_CLIPS.harnessOn }) } },
+  { id: "rack", info: "life", meshes: () => rackHarness.children, pos: () => RACK_POS, avail: () => mode === "top" && !state.harnessOn && { label: "안전벨트(하네스) 착용", run: () => { sfx.click(); queue.push(B.harness(true)); render(); } } },
   { id: "harness", info: "life", meshes: () => harness.children, pos: () => RACK_POS, avail: () => state.harnessOn && !state.onTop && (state.clipped ? { label: "안전고리를 먼저 푸세요", blocked: true } : { label: "안전벨트 벗어 걸기", run: () => doAct(RACK_POS, () => A.harness(false), { clip: WORK_CLIPS.harnessOff }) }) },
   { id: "hook", info: "life", meshes: () => [lifeHook, lanyard], pos: () => HOOK_REST, avail: () => {
     if (mode !== "top" || state.onTop) return null;
@@ -2775,7 +2801,7 @@ const extMeshes = [], extNear = () => extMeshes.map((g) => g.userData.p).sort((a
 function fightFire() {
   if (!fx.fire.on || fx.spray || fx.fighting) return;
   if (act?.motion) state.reach = state.reachL = false;
-  queue.length = 0; act = null; setAuto(false); scen.on = false; setCap(""); fx.fighting = true;
+  queue.length = 0; act = null; autoHold = false; setAuto(false); scen.on = false; setCap(""); fx.fighting = true;
   log("화재 진압 우선: 가장 가까운 소화기로 이동", "w");
   queue.push(...(state.onTop ? descendSeq() : driver.position.y > 0.05 ? [walk(S.ladderFoot, 0.6, true), walk(S.rear)] : []), dyn(() => [walk(V(extNear().x, 0, -2.55), 2.4)]), now_(() => log("전용 소화기 확보")),
     face(fx.fire.src.clone()), now_(() => { state.reach = true; fx.spray = { t: 1.6, out: false }; log("전용 소화기 분사", "g"); }),
@@ -3597,19 +3623,21 @@ function frame(nowMs) {
   if (covered()) { last = nowMs; requestAnimationFrame(frame); return; } // nothing to see: no simulation, no drawing (saves phone battery)
   if (LOWEND && currentView === "free" && !tween && !fx.fire.on && !scen.on && !drive.on) goView("follow"); // a fire or demo close-up is over: back behind the driver
   const dt = Math.min(0.05, (nowMs - last) / 1000); last = nowMs;
-  stepAction(dt);
+  const sdt = autoHold ? 0 : dt; /* paused autoplay: the driver and his clip stand still, the scene keeps drawing */
+  stepAction(sdt);
   sfx.update(state.loading && !state.paused, state.alarm, fx.fire.on);
-  autoTick(dt);
+  autoTick(sdt);
   updateDrive(dt);
-  moveDriver(dt);
-  const { ladder, holdingLever } = poseDriver(dt);
-  for (const t of Object.values(T)) { if (t.held) continue; const to = t.on ? 1 : 0; t.k = Math.max(0, Math.min(1, t.k + Math.sign(to - t.k) * dt / 0.7)); }
+  moveDriver(sdt);
+  const { ladder, holdingLever } = poseDriver(sdt);
+  for (const t of Object.values(T)) { if (t.held) continue; const to = t.on ? 1 : 0; t.k = Math.max(0, Math.min(1, t.k + Math.sign(to - t.k) * sdt / 0.7)); }
   chock.position.copy(posOf(T.chock));
   driver.updateMatrixWorld(true);
   updatePlug(); updateArm(); if (mode === "bottom") updateVapor();
   updateWorkerBones?.();
   poseContacts(ladder, holdingLever);
   smoothArms();
+  if (harnessHold.held) updateRackHarness();
   if (T.chock.held) chock.position.copy(posOf(T.chock)); /* follow this frame's hand, not last frame's */
   if (T.plug.held) updatePlug();
   if (hoseHold.held !== null) updateArm();
