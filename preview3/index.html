@@ -3702,7 +3702,9 @@ function frame(nowMs) {
   /* speed: the shadow map (a second full draw of every caster) is redrawn every other frame: 30 times a second is plenty
      for a walking driver, and it halves that pass */
   renderer.shadowMap.autoUpdate = false; renderer.shadowMap.needsUpdate = (shadowTick = (shadowTick + 1) % 2) === 0;
-  if (hq && composer && !fxLive) composer.render(); else renderer.render(scene, camera); // vapour and flames are drawn the plain way so they keep their colour
+  /* always the same path: switching to the plain render whenever vapour, a spark or flames were alive turned the
+     ambient occlusion and bloom off and on, so the light seemed to flicker */
+  if (hq && composer) composer.render(); else renderer.render(scene, camera);
   if (currentView !== "fp" && !drive.on) {
     const w = stage.clientWidth, h = stage.clientHeight;
     const placed = [];
