@@ -409,7 +409,7 @@ const LOWEND = matchMedia("(pointer: coarse)").matches, homeView = () => (LOWEND
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, LOWEND ? 1.5 : 2));
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.06; // a touch lower: the stronger sun below carries the brightness, with deeper shade
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.15; // LOOK:
 stage.prepend(renderer.domElement);
 const canvas = renderer.domElement;
 
@@ -422,21 +422,29 @@ controls.minDistance = 1.2;
 controls.maxDistance = 60;
 
 function applyBg() { // a daytime sky whatever the page theme: the yard is outdoors
-  const c = new THREE.Color(0xa29f99);
-  scene.background = c; scene.fog = new THREE.Fog(c, 38, 160); // one bay in focus: neighbours and the yard fade into the haze
+  const c = new THREE.Color(0xa3abb0); // LOOK:
+  scene.background = c; scene.fog = new THREE.Fog(c, 90, 260); // LOOK:
 }
 applyBg();
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyBg);
 new MutationObserver(applyBg).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
 
 // the sky photo is loaded once and shared: soft light and reflections (environment) and the visible sky (background)
-const skyPhoto = new Promise((res) => new THREE.TextureLoader().load("tex/sky_2k.jpg", (t) => { t.colorSpace = THREE.SRGBColorSpace; res(t); }, undefined, () => res(null)));
+const skyPhoto = new Promise((res) => new THREE.TextureLoader().load("tex/sky_overcast.jpg", (t) => { t.colorSpace = THREE.SRGBColorSpace; res(t); }, undefined, () => res(null)));
 { const pm = new THREE.PMREMGenerator(renderer); scene.environment = pm.fromScene(new RoomEnvironment(renderer), 0.04).texture; // until the sky HDRI arrives
-  skyPhoto.then((t) => { if (t) scene.environment = pm.fromEquirectangular(t).texture; }); } // overcast sky photo: soft light and real reflections
-scene.add(new THREE.HemisphereLight(0xeef2f6, 0x6a6458, 0.42)); // less fill: shapes read better; warm bounce from the concrete
-const sun = new THREE.DirectionalLight(0xfff0dc, 2.1); // brighter, warmer key light: clearer shadows and form
+  new THREE.TextureLoader().load("tex/yard_reflection.jpg", t => {
+    t.colorSpace = THREE.SRGBColorSpace;
+    const fallback = scene.environment;
+    scene.environment = pm.fromEquirectangular(t).texture;
+    fallback.dispose(); t.dispose(); pm.dispose();
+  }); } // overcast sky photo: soft light and real reflections
+scene.environmentIntensity = 0.7; // LOOK: the sky photo is cool blue-grey; less of it keeps white paint white under the roof
+scene.add(new THREE.HemisphereLight(0xe6ebf0, 0x8c7c68, 0.55)); // LOOK: neutral sky fill, warm bounce from the concrete
+{ const side = new THREE.DirectionalLight(0xfff1dc, 0.9); side.position.set(30, 4, -6); scene.add(side); } // LOOK: daylight entering under the canopy from the open yard (no shadow: cheap)
+const sunOffset = new THREE.Vector3(15, 12, 4);
+const sun = new THREE.DirectionalLight(0xffedcf, 2.35); // brighter, warmer key light: clearer shadows and form
 sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.02;
-sun.position.set(-6, 15, -10);
+sun.position.copy(sunOffset);
 sun.castShadow = true;
 sun.shadow.mapSize.set(LOWEND ? 1024 : 2048, LOWEND ? 1024 : 2048);
 Object.assign(sun.shadow.camera, { left: -14, right: 14, top: 14, bottom: -14, near: 1, far: 50 });
@@ -446,7 +454,7 @@ const M = (color, o = {}) => new THREE.MeshStandardMaterial({ color, roughness: 
 // ---------- surface detail drawn in code (no downloads): brushed metal, wear, grime ----------
 function surfTex(w, h, draw, rep = [1, 1], srgb = false) {
   const c = document.createElement("canvas"); c.width = w; c.height = h; draw(c.getContext("2d"), w, h);
-  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rep[0], rep[1]); t.anisotropy = 8;
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rep[0], rep[1]);
   if (srgb) t.colorSpace = THREE.SRGBColorSpace; return t;
 }
 const srnd = (() => { let x = 20261127; return () => ((x = (x * 1664525 + 1013904223) >>> 0) / 4294967296); })(); // fixed seed: the same look on every load
@@ -495,11 +503,12 @@ function setTube(m, curve, seg, key) {
   m.geometry.dispose();
   m.geometry = new THREE.TubeGeometry(curve, seg, m.userData.r, m.userData.radial);
   m.userData.key = key || "";
+  if (m.userData.pitch) for (const t of m.userData.ribMaps || []) t.repeat.set(curve.getLength() / m.userData.pitch, 1); // constant rib spacing (maps kept on the mesh: the see-through fade swaps in material clones)
 }
 const keyOf = (...vs) => vs.map((v) => `${v.x.toFixed(3)},${v.y.toFixed(3)},${v.z.toFixed(3)}`).join("|");
 function canvasTex(w, h) {
   const c = document.createElement("canvas"); c.width = w; c.height = h;
-  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
   return { c, g: c.getContext("2d"), t };
 }
 function screenPlane(tex, w, h, pos, parent = scene, ry = 0) {
@@ -515,6 +524,7 @@ scene.add(topOnly, bottomOnly);
 // ---------- ground, lane, island, bay frame ----------
 const ground = mesh(new THREE.PlaneGeometry(110, 110), mat.ground);
 ground.rotation.x = -Math.PI / 2; ground.castShadow = false;
+const bayFrom = scene.children.length;
 box(14.5, 0.04, 1.5, mat.lane, V(-0.6, 0.02, -2.2));            // walkway beside the truck
 box(16.6, 0.16, 1.9, mat.island, V(0.45, 0.08, -3.9));          // painted island with the equipment
 box(14.5, 0.03, 0.22, mat.dark, V(-0.6, 0.015, -1.42));         // drain grating
@@ -553,43 +563,144 @@ for (const z of [-4.78, -3.72]) {
   }
 }
 
+const bayCode = scene.children.slice(bayFrom);
+// LOOK: the baked contact AO (vertex colours) is too dark on its own — whole white pipes came out grey. Keep only part of it.
+const AO_KEEP = 0.4;
+function softenAO(root) { const done = new Set(); root.traverse((m) => { const c = m.geometry?.attributes.color; if (!m.isMesh || !c || done.has(c)) return; done.add(c);
+  for (let i = 0; i < c.count; i++) for (let k = 0; k < Math.min(3, c.itemSize); k++) c.setComponent(i, k, 1 - AO_KEEP * (1 - c.getComponent(i, k)));
+  c.needsUpdate = true; }); }
+/* speed: an instanced copy needs its own material. Sharing one material between a plain mesh and an InstancedMesh makes
+   the renderer re-check (and re-select) the shader program at every switch, every frame. */
+const instMats = new Map();
+const instMat = (m) => {
+  const list = [m].flat().map((x) => {
+    if (!instMats.has(x)) { const c = x.clone(); c.onBeforeCompile = x.onBeforeCompile; c.customProgramCacheKey = x.customProgramCacheKey; instMats.set(x, c); } /* clone() drops shader hooks */
+    return instMats.get(x);
+  });
+  return Array.isArray(m) ? list : list[0];
+};
+/* speed: a hand-built stand-in the Blender model replaced is hidden for good and left out of the per-frame matrix walk
+   (getWorldPosition still works on it: that call updates on demand) */
+const retire = (o) => { o.visible = false; o.matrixWorldAutoUpdate = false; };
+/* speed: scenery that never moves gets its matrices once and is skipped by the per-frame matrix walk */
+function freeze(o) {
+  o.updateMatrixWorld(true);
+  o.traverse((x) => { x.matrixAutoUpdate = false; });
+  o.matrixWorldAutoUpdate = false;
+}
+/* speed: parts smaller than ~0.4 m across cast no shadow (invisible at this shadow-map resolution, but each one is an extra draw) */
+function trimShadows(root, r = 0.2) {
+  root.traverse((m) => {
+    if (!m.isMesh || !m.castShadow || !m.geometry?.attributes?.position) return;
+    if (!m.geometry.boundingSphere) m.geometry.computeBoundingSphere();
+    if (m.geometry.boundingSphere.radius < r) m.castShadow = false;
+  });
+}
+new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath("https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/libs/draco/gltf/")).load("tex/bay.glb", (g) => {
+  softenAO(g.scene);
+  const full = g.scene.getObjectByName("bay_static"), lite = g.scene.getObjectByName("bay_lite");
+  if (!full) return;
+  const prep = (o, shadow) => o.traverse((m) => {
+    if (!m.isMesh) return;
+    m.castShadow = shadow; m.receiveShadow = true;
+    for (const mt of [m.material].flat()) if (mt?.name === "galv_grating") { mt.alphaTest = 0.5; mt.transparent = false; mt.needsUpdate = true; }
+  });
+  for (const root of [full, lite]) root?.traverse(m => {
+    const name = m.material?.name;
+    if (name === "lane_concrete") m.material.color.setHex(0xa4a6a4);
+    if (name === "island_paint") m.material.color.setHex(0x60ac8c);
+    if (name === "safety_yellow") m.material.color.setHex(0xffbd10);
+    if (["lane_concrete", "island_paint"].includes(name)) rackSurface(m.material);
+    if (name === "frame_steel" || name === "safety_yellow") rackSurface(m.material, name);
+  });
+  prep(full, true); trimShadows(full); scene.add(full); freeze(full);
+  bayCode.forEach(retire);
+  if (lite) { // the twelve neighbouring bays: one instanced draw per material instead of a copy per bay
+    prep(lite, false); lite.updateMatrixWorld(true);
+    const m4 = new THREE.Matrix4();
+    lite.traverse((m) => {
+      if (!m.isMesh) return;
+      const im = new THREE.InstancedMesh(m.geometry, instMat(m.material), KS.length);
+      KS.forEach((k, i) => {
+        im.setMatrixAt(i, m4.makeTranslation(0, 0, BAY * k).multiply(m.matrixWorld));
+        im.setColorAt(i, new THREE.Color().setRGB(1, .98, .94).multiplyScalar(.81 + .17 * Math.abs(Math.sin(k*16.3))));
+      });
+      im.castShadow = false; im.receiveShadow = true; im.computeBoundingSphere(); scene.add(im); freeze(im);
+    });
+    ENV_BAY_CODE.forEach(retire);
+  }
+  fadeList = null; // let the see-through check pick up the new meshes
+}, undefined, (e) => console.warn("tex/bay.glb:", e));
+
 // ---------- surroundings (from site photos): one long canopy over a row of bays, concrete yard, wooded hills, overcast sky ----------
-{ const g = new THREE.SphereGeometry(320, 32, 16), c = [], top = new THREE.Color(0xb3bbc3), hor = new THREE.Color(0xdcdfe1), pa = g.attributes.position;
+{ const g = new THREE.SphereGeometry(320, 32, 16), c = [], top = new THREE.Color(0x657588), hor = new THREE.Color(0x99a6b0), pa = g.attributes.position;
   for (let i = 0; i < pa.count; i++) { const col = hor.clone().lerp(top, Math.pow(Math.max(0, pa.getY(i) / 320), 0.6)); c.push(col.r, col.g, col.b); }
   g.setAttribute("color", new THREE.Float32BufferAttribute(c, 3));
   const sky = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide, fog: false, depthWrite: false, toneMapped: false }));
   sky.raycast = () => {}; scene.add(sky);
   skyPhoto.then((t) => { if (!t) return; sky.material.map = t; sky.material.vertexColors = false; sky.material.needsUpdate = true; }); } // photo sky, gradient as fallback
-function speckle(base, spread, n, rep, joints) { // concrete grain with slab joints
-  const t = canvasTex(256, 256), g = t.g; g.fillStyle = base; g.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < n; i++) { const v = (Math.random() - 0.5) * spread, c = v > 0 ? 255 : 0; g.fillStyle = `rgba(${c},${c},${c},${Math.abs(v)})`; g.fillRect(Math.random() * 256, Math.random() * 256, 1 + Math.random() * 2, 1 + Math.random() * 2); }
-  if (joints) { g.fillStyle = "rgba(55,55,50,0.35)"; g.fillRect(0, 0, 256, 2); g.fillRect(0, 0, 2, 256); }
-  t.t.wrapS = t.t.wrapT = THREE.RepeatWrapping; t.t.repeat.set(rep[0], rep[1]); t.t.needsUpdate = true; return t.t;
-}
 function flat(w, d, material, x, z, y, rz = 0) {
   const p = new THREE.Mesh(new THREE.PlaneGeometry(w, d), material); p.rotation.set(-Math.PI / 2, 0, rz); p.position.set(x, y, z); p.receiveShadow = true; scene.add(p); return p;
 }
 function paintTex(w, h, draw) { const t = canvasTex(w, h); draw(t.g, w, h); t.t.needsUpdate = true; return new THREE.MeshStandardMaterial({ map: t.t, transparent: true, roughness: 0.8, depthWrite: false }); }
 const text = (g, s, x, y, px, color) => { g.fillStyle = color; g.font = `800 ${px}px ${FONT}`; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(s, x, y); };
 ground.geometry.dispose(); ground.geometry = new THREE.PlaneGeometry(400, 400);
-ground.material = M(0xffffff, { map: speckle("#86847c", 0.1, 9000, [80, 80], true), roughness: 0.95 });   // concrete yard, 5 m slabs
-const texL = new THREE.TextureLoader(), ANISO = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+ground.material = M(0x898b89, { roughness: 0.95 });   // six-metre concrete pours
+const texL = new THREE.TextureLoader();
 function useTex(url, rep, apply, prep) { // load, tile, hand over; a missing file just leaves the plain material
   texL.load(url, (t) => {
     if (prep) t = prep(t);
-    t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rep[0], rep[1]); t.anisotropy = ANISO; apply(t);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rep[0], rep[1]); apply(t);
   }, undefined, () => {});
 }
-const lift = (base) => (t) => { // keep the photo texture's grain but set its brightness to the site's light concrete, and draw the slab joints
-  const c = document.createElement("canvas"); c.width = c.height = 1024; const g = c.getContext("2d");
-  g.fillStyle = base; g.fillRect(0, 0, 1024, 1024); g.globalCompositeOperation = "overlay"; g.drawImage(t.image, 0, 0, 1024, 1024);
-  g.globalCompositeOperation = "source-over"; g.fillStyle = "rgba(50,48,44,0.45)"; g.fillRect(0, 0, 1024, 5); g.fillRect(0, 0, 5, 1024);
-  const ct = new THREE.CanvasTexture(c); ct.colorSpace = THREE.SRGBColorSpace; return ct;
-};
+// Baked irradiance and wear in site coordinates, shared by the three floor surfaces.
+const rackBake = texL.load("tex/rack_surface.jpg");
+const yardVariation = texL.load("tex/yard_variation.jpg");
+rackBake.wrapT = THREE.RepeatWrapping;
+function rackSurface(material, finish = "concrete") {
+  material.customProgramCacheKey = () => "rack-" + finish;
+  material.onBeforeCompile = shader => {
+    if (finish === "yard") shader.uniforms.yardVariation = { value: yardVariation };
+    shader.uniforms.rackBake = { value: rackBake };
+    shader.vertexShader = "varying vec3 rackPos;\n" + shader.vertexShader.replace("#include <project_vertex>", `
+      vec4 rackVertex = vec4(transformed, 1.);
+      #ifdef USE_INSTANCING
+        rackVertex = instanceMatrix * rackVertex;
+      #endif
+      rackPos = (modelMatrix * rackVertex).xyz;
+      #include <project_vertex>`);
+    const weather = (finish === "concrete" || finish === "yard") ? `
+      vec2 rackUV = vec2((rackPos.x+12.)/24., (rackPos.z+4.95)/6.6);
+      float cover = (1.-smoothstep(40.,44.,abs(rackPos.z))) * (1.-smoothstep(10.,12.,abs(rackPos.x)));
+      diffuseColor.rgb *= mix(vec3(1.), texture2D(rackBake, rackUV).rgb * 1.32, cover);
+      ${finish === "yard" ? `vec2 siteUV = rackPos.xz / 128. + .5;
+        float fade = 1.-smoothstep(.45,.5,max(abs(siteUV.x-.5),abs(siteUV.y-.5)));
+        diffuseColor.rgb *= mix(1.,texture2D(yardVariation,siteUV).r,fade);` : ""}`
+      : `float grit = texture2D(rackBake, fract(vec2((rackPos.x+rackPos.z)*1.7, rackPos.y*.32))).r;
+        float upright = normalize(cross(dFdx(rackPos), dFdy(rackPos))).y;
+        float foot = 1.-smoothstep(.10,max(.12,.31+(grit-.53)*1.4),rackPos.y);
+        diffuseColor.rgb = mix(diffuseColor.rgb,vec3(.22,.085,.034),foot*smoothstep(.40,.66,grit)*.72);
+        diffuseColor.rgb = mix(diffuseColor.rgb,vec3(.44,.41,.36),max(upright,0.)*.115);
+        diffuseColor.rgb *= mix(vec3(1.),vec3(.55,.44,.36),foot*.8);
+        ${finish === "safety_yellow" ? `float contact = smoothstep(.50,.65,grit) * smoothstep(.25,.75,upright);
+          diffuseColor.rgb = mix(diffuseColor.rgb,vec3(.49,.46,.36),contact*.63);` : ""}`;
+    shader.fragmentShader = "varying vec3 rackPos; uniform sampler2D rackBake, yardVariation;\n" + shader.fragmentShader.replace("#include <color_fragment>", `
+      #include <color_fragment>
+      ${weather}`);
+    if (finish === "yard") shader.fragmentShader = shader.fragmentShader.replace("#include <roughnessmap_fragment>", `
+      #include <roughnessmap_fragment>
+      float wheelLine = abs(abs(mod(rackPos.z + 3.3, 6.6) - 3.3) - 1.);
+      roughnessFactor *= 1. - .19 * (1.-smoothstep(.06,.22,wheelLine))
+        * (1.-smoothstep(5.,9.,abs(rackPos.x))) * (1.-smoothstep(40.,44.,abs(rackPos.z)));`);
+  };
+  material.needsUpdate = true;
+}
+rackSurface(ground.material, "yard");
+for (const surface of [mat.lane, mat.island]) rackSurface(surface);
 const setMap = (m, key) => (t) => { m[key] = t; m.needsUpdate = true; };
-useTex("tex/concrete_diff.jpg", [80, 80], setMap(ground.material, "map"), lift("#87847b"));
-useTex("tex/concrete_nor_gl.jpg", [80, 80], (t) => { ground.material.normalMap = t; ground.material.normalScale.set(0.9, 0.9); ground.material.needsUpdate = true; });
-useTex("tex/concrete_rough.jpg", [80, 80], setMap(ground.material, "roughnessMap"));
+useTex("tex/yard_slab.jpg", [400/6, 400/6], t => { t.colorSpace = THREE.SRGBColorSpace; ground.material.color.setHex(0xffffff); setMap(ground.material, "map")(t); });
+useTex("tex/concrete_nor_gl.jpg", [400/6, 400/6], (t) => { ground.material.normalMap = t; ground.material.normalScale.set(0.38, 0.38); ground.material.needsUpdate = true; });
+useTex("tex/concrete_rough.jpg", [400/6, 400/6], setMap(ground.material, "roughnessMap"));
 ground.material.roughness = 1;
 useTex("tex/painted_nor_gl.jpg", [8.3, 1], setMap(mat.island, "normalMap"));
 useTex("tex/painted_rough.jpg", [8.3, 1], setMap(mat.island, "roughnessMap"));
@@ -604,8 +715,10 @@ const arrowMat = paintTex(64, 160, (g) => { g.fillStyle = "#eeeee8"; g.fillRect(
 useTex("tex/corrugated_nor_gl.jpg", [12, 40], (t) => { roofMat.normalMap = t; roofMat.normalScale.set(1.2, 1.2); roofMat.needsUpdate = true; }, (t) => { t.rotation = Math.PI / 2; return t; }); // ribs run down the slope
 const BAY = 6.6, KS = [-6, -5, -4, -3, -2, -1, 1, 2, 3, 4, 5, 6], ENV_POLES = [], ENV_ISLANDS = [];
 const roofMat = M(0x8e959a, { metalness: 0.45, roughness: 0.5 }), lampMat = M(0xffffff, { emissive: 0xfff8e8, emissiveIntensity: 0.9 });
+const fallbackCutaway = [];
+const canopyFrom = scene.children.length;
 { const L = BAY * 13 + 0.6;
-  const r = box(14.2, 0.18, L, roofMat, V(-0.5, 6.7, 0)); r.rotation.z = -0.035; r.castShadow = false;
+  const r = box(14.2, 0.18, L, roofMat, V(-0.5, 6.7, 0)); r.rotation.z = -0.035; r.castShadow = false; fallbackCutaway.push(r);
   for (const x of [-7.55, 6.55]) box(0.14, 0.5, L, M(0xc9cdcf, { roughness: 0.6 }), V(x, x > 0 ? 6.5 : 6.95, 0)).castShadow = false; // gutters
   for (const x of [-6.6, -0.5, 5.6]) box(0.2, 0.24, L, mat.frame, V(x, 6.4, 0)).castShadow = false;
   for (const x of [-3.5, 2.6]) { const p = cyl(0.07, L, mat.yellow, V(x, 5.9, 0), scene, 8); p.rotation.x = Math.PI / 2; p.castShadow = false; }
@@ -618,8 +731,11 @@ const roofMat = M(0x8e959a, { metalness: 0.45, roughness: 0.5 }), lampMat = M(0x
     }
     if (k !== -1 && k !== 0) box(12.5, 0.24, 0.2, mat.frame, V(-0.5, 6.4, z)).castShadow = false;
   }
-  for (const x of [-4.5, -0.5, 3.5]) for (const z of [-1.6, 1.6]) box(1.2, 0.05, 0.4, lampMat, V(x, 6.3, z)).castShadow = false;
+  for (const x of [-4.5, -0.5, 3.5]) for (const z of [-1.6, 1.6]) {
+    const lamp = box(1.2, 0.05, 0.4, lampMat, V(x, 6.3, z)); lamp.castShadow = false; fallbackCutaway.push(lamp);
+  }
 }
+const canopyCode = scene.children.slice(canopyFrom), yardCode = [], neighbourCode = [];
 // neighbouring bays, simplified: island, walkway, platform with yellow rails and stair, riser, LC, number board, extinguisher
 const greyBox = M(0x9aa7a8, { metalness: 0.35, roughness: 0.55 });
 function numberBoard(n, z) {
@@ -628,19 +744,20 @@ function numberBoard(n, z) {
   const p = new THREE.Mesh(new THREE.PlaneGeometry(0.42, 0.52), new THREE.MeshStandardMaterial({ map: t.t, roughness: 0.6 })); p.position.set(5.76, 3.7, z); p.rotation.y = Math.PI / 2; scene.add(p);
 }
 numberBoard(42, -3.3);
+const ENV_BAY_CODE = []; // neighbour-bay pieces the Blender lite bay replaces (hidden once it loads)
 for (const k of KS) {
-  const zc = BAY * k, nb = (o) => { o.castShadow = false; return o; };
+  const zc = BAY * k, nb = (o) => { o.castShadow = false; return o; }, rb = (o) => (ENV_BAY_CODE.push(o), nb(o));
   ENV_ISLANDS.push([-7.85, 8.75, zc - 4.85, zc - 2.95]);
-  nb(box(16.6, 0.16, 1.9, mat.island, V(0.45, 0.08, zc - 3.9)));
-  nb(box(14.5, 0.04, 1.5, mat.lane, V(-0.6, 0.02, zc - 2.2)));
-  nb(box(7.2, 0.06, 1.1, mat.grate, V(1.0, 3.0, zc - 4.25)));
-  for (const x of [-2.5, 1.0, 4.5]) nb(box(0.1, 3.0, 0.1, mat.frame, V(x, 1.5, zc - 3.75)));
-  for (const y of [3.55, 4.05]) { const r = nb(cyl(0.022, 7.2, mat.yellow, V(1.0, y, zc - 3.72), scene, 6)); r.rotation.z = Math.PI / 2; }
-  { const s = nb(box(4.5, 0.16, 0.9, mat.grate, V(-4.3, 1.5, zc - 4.25))); s.rotation.z = Math.atan2(3.0, 3.4); const h = nb(cyl(0.022, 4.5, mat.yellow, V(-4.3, 2.4, zc - 3.78), scene, 6)); h.rotation.z = Math.atan2(3.0, 3.4) - Math.PI / 2; }
-  nb(cyl(0.12, 5.0, mat.pipe, V(0.2, 2.6, zc - 3.55), scene, 12));
-  nb(box(0.62, 0.95, 0.3, greyBox, V(1.3, 1.25, zc - 3.05)));
-  nb(cyl(0.09, 0.48, M(0xc0392b, { roughness: 0.45 }), V(4.6, 0.4, zc - 3.4), scene, 12));
-  { const p = nb(cyl(0.13, 9, mat.pipe, V(0.4, 0.55, zc - 4.3), scene, 12)); p.rotation.z = Math.PI / 2; }
+  rb(box(16.6, 0.16, 1.9, mat.island, V(0.45, 0.08, zc - 3.9)));
+  rb(box(14.5, 0.04, 1.5, mat.lane, V(-0.6, 0.02, zc - 2.2)));
+  rb(box(7.2, 0.06, 1.1, mat.grate, V(1.0, 3.0, zc - 4.25)));
+  for (const x of [-2.5, 1.0, 4.5]) rb(box(0.1, 3.0, 0.1, mat.frame, V(x, 1.5, zc - 3.75)));
+  for (const y of [3.55, 4.05]) { const r = rb(cyl(0.022, 7.2, mat.yellow, V(1.0, y, zc - 3.72), scene, 6)); r.rotation.z = Math.PI / 2; }
+  { const s = rb(box(4.5, 0.16, 0.9, mat.grate, V(-4.3, 1.5, zc - 4.25))); s.rotation.z = Math.atan2(3.0, 3.4); const h = rb(cyl(0.022, 4.5, mat.yellow, V(-4.3, 2.4, zc - 3.78), scene, 6)); h.rotation.z = Math.atan2(3.0, 3.4) - Math.PI / 2; }
+  neighbourCode.push(nb(cyl(0.12, 5.0, mat.pipe, V(0.2, 2.6, zc - 3.55), scene, 12)));
+  neighbourCode.push(nb(box(0.62, 0.95, 0.3, greyBox, V(1.3, 1.25, zc - 3.05))));
+  neighbourCode.push(nb(cyl(0.09, 0.48, M(0xc0392b, { roughness: 0.45 }), V(4.6, 0.4, zc - 3.4), scene, 12)));
+  { const p = rb(cyl(0.13, 9, mat.pipe, V(0.4, 0.55, zc - 4.3), scene, 12)); p.rotation.z = Math.PI / 2; }
   numberBoard(42 + k, zc - 3.3);
   flat(0.9, 2.3, arrowMat, 13.5, zc, 0.012, Math.PI / 2); flat(2.2, 0.8, kmMat, 10.5, zc, 0.012, Math.PI / 2);
 }
@@ -658,25 +775,8 @@ flat(0.9, 2.3, arrowMat, 13.5, 0, 0.012, Math.PI / 2); flat(2.2, 0.8, kmMat, 10.
 const coneMat = M(0xe2581d, { roughness: 0.6 });
 for (const zc of [BAY * -2, BAY * 3]) for (let i = 0; i < 5; i++) {
   const x = 8.2 + i * 1.1; ENV_POLES.push([x, zc]);
-  const c = mesh(new THREE.ConeGeometry(0.17, 0.72, 14), coneMat, V(x, 0.36, zc)); c.castShadow = false;
-  mesh(new THREE.CylinderGeometry(0.075, 0.1, 0.12, 14), M(0xf2f2ee), V(x, 0.42, zc)).castShadow = false;
-}
-// wooded hills behind and around the yard: soft ridges with gentle colour variation, fading into the haze
-{ const tones = [0x4d4a35, 0x58503a, 0x5f5640, 0x4a4b37, 0x645a42].map((c) => new THREE.Color(c));
-  const noise = (x, z) => Math.sin(x * 2.1 + z * 1.3) * 0.5 + Math.sin(x * 4.7 - z * 3.9) * 0.25 + Math.sin(x * 9.3 + z * 7.1) * 0.12; // smooth, no per-facet jumps
-  const hill = (x, z, sx, sy, sz, seed) => {
-    const g = new THREE.SphereGeometry(1, 96, 24, 0, Math.PI * 2, 0, Math.PI / 2), pa = g.attributes.position, cols = [];
-    for (let i = 0; i < pa.count; i++) {
-      const px = pa.getX(i), py = pa.getY(i), pz = pa.getZ(i), n = noise(px * 3 + seed, pz * 3 - seed);
-      pa.setXYZ(i, px * (1 + n * 0.02), py * (1 + n * 0.08), pz * (1 + n * 0.02)); // a rolling ridge line
-      const k = (n + 0.9) / 1.8, c = tones[Math.min(tones.length - 1, Math.max(0, Math.floor(k * tones.length)))].clone().lerp(tones[(seed + i) % 2 ? 0 : 2], 0.25);
-      c.multiplyScalar(0.92 + py * 0.12); cols.push(c.r, c.g, c.b); // lighter toward the crest
-    }
-    g.setAttribute("color", new THREE.Float32BufferAttribute(cols, 3)); g.computeVertexNormals();
-    const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 }));
-    m.scale.set(sx, sy, sz); m.position.set(x, -1.5, z); m.raycast = () => {}; scene.add(m);
-  };
-  hill(-95, -30, 50, 20, 60, 1); hill(-105, 45, 55, 24, 65, 2); hill(-85, 115, 60, 18, 50, 3); hill(-80, -110, 60, 16, 50, 4); hill(-40, 170, 100, 20, 40, 5); hill(-40, -170, 100, 18, 40, 6); hill(170, 0, 40, 14, 130, 7);
+  const c = mesh(new THREE.ConeGeometry(0.17, 0.72, 14), coneMat, V(x, 0.36, zc)); yardCode.push(c); c.castShadow = false;
+  const stripe = mesh(new THREE.CylinderGeometry(0.075, 0.1, 0.12, 14), M(0xf2f2ee), V(x, 0.42, zc)); stripe.castShadow = false; yardCode.push(stripe);
 }
 // safety signs on our island-side columns and the speed limit at the way in
 function signBoard(w, h, draw, pos, ry = 0) {
@@ -686,7 +786,7 @@ function signBoard(w, h, draw, pos, ry = 0) {
 }
 signBoard(0.62, 0.36, (g, w, h) => { g.fillStyle = "#c62d24"; g.fillRect(0, 0, w, h); text(g, "화기엄금", w / 2, h / 2 + 2, 56, "#fff"); }, V(-6.6, 2.3, -3.15));
 signBoard(0.62, 0.36, (g, w, h) => { g.fillStyle = "#fff"; g.fillRect(0, 0, w, h); g.strokeStyle = "#c62d24"; g.lineWidth = 9; g.beginPath(); g.arc(62, h / 2, 40, 0, Math.PI * 2); g.moveTo(34, h / 2 - 28); g.lineTo(90, h / 2 + 28); g.stroke(); text(g, "금연", 172, h / 2 + 2, 64, "#1f2522"); }, V(5.6, 2.3, -3.15));
-cyl(0.05, 2.4, mat.post, V(12.5, 1.2, -2.5), scene, 10);
+yardCode.push(cyl(0.05, 2.4, mat.post, V(12.5, 1.2, -2.5), scene, 10));
 signBoard(0.7, 0.7, (g, w, h) => { g.fillStyle = "#fff"; g.beginPath(); g.arc(w / 2, h / 2, 124, 0, Math.PI * 2); g.fill(); g.strokeStyle = "#c62d24"; g.lineWidth = 26; g.beginPath(); g.arc(w / 2, h / 2, 108, 0, Math.PI * 2); g.stroke(); text(g, "5", w / 2, h / 2 + 6, 130, "#1f2522"); }, V(12.5, 2.55, -2.5), Math.PI / 2).material.transparent = true;
 const LIGHTS = [];
 
@@ -701,7 +801,7 @@ for (const x of [-5.2, 2.4]) {
 }
 for (const x of [-4.0, -2.7, -1.4, -0.1, 1.2]) { const ring = mesh(new THREE.TorusGeometry(1.16, 0.025, 8, 64), mat.steel, V(x, 2.42, 0)); ring.rotation.y = Math.PI / 2; ring.scale.y = 0.82; }
 { // rivets along every bulkhead ring, one instanced mesh
-  const rv = new THREE.InstancedMesh(new THREE.SphereGeometry(0.016, 6, 4), mat.steel, 5 * 56), m4 = new THREE.Matrix4(); let k = 0;
+  const rv = new THREE.InstancedMesh(new THREE.SphereGeometry(0.016, 6, 4), instMat(mat.steel), 5 * 56), m4 = new THREE.Matrix4(); let k = 0;
   for (const x of [-4.0, -2.7, -1.4, -0.1, 1.2]) for (let i = 0; i < 56; i++) { const a = (i / 56) * Math.PI * 2; for (const dx of [-0.035]) { m4.makeTranslation(x + dx, 2.42 + Math.sin(a) * 1.17 * 0.82, Math.cos(a) * 1.17); rv.setMatrixAt(k++, m4); } }
   rv.castShadow = false; rv.receiveShadow = true; scene.add(rv);
   for (const a of [0.18, -0.18]) { const seam = cyl(0.012, 7.6, mat.steel, V(-1.4, 2.42 + Math.sin(-Math.PI / 2 + a) * 1.152 * 0.82, Math.cos(-Math.PI / 2 + a) * 1.152), scene, 6); seam.rotation.z = Math.PI / 2; } // weld seams underneath
@@ -762,43 +862,73 @@ for (let y = 1.0; y < 3.7; y += 0.3) { const r = cyl(0.016, 0.34, M(0x9aa19d, { 
 // mirror the truck: the cab now points west, the rear ladder and rear wheels sit east next to the LC
 const truck = new THREE.Group(); truck.scale.x = -1; truck.position.x = 0.6;
 truck.add(...scene.children.slice(truckFrom)); scene.add(truck);
-// (one bay in focus: no second tanker two bays over)
+const parkedTruck = truck.clone(); parkedTruck.position.z = BAY * 2; scene.add(parkedTruck);
 // contact shadows: a soft dark patch where the tanker and the driver meet the ground (the sun's shadow map is too coarse there)
 const blob = (w, d, a) => { const c = document.createElement("canvas"); c.width = c.height = 128; const g = c.getContext("2d"), gr = g.createRadialGradient(64, 64, 4, 64, 64, 64);
-  gr.addColorStop(0, `rgba(0,0,0,${a})`); gr.addColorStop(0.55, `rgba(0,0,0,${a * 0.45})`); gr.addColorStop(1, "rgba(0,0,0,0)"); g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
+  gr.addColorStop(0, `rgba(0,0,0,${a})`); gr.addColorStop(0.55, `rgba(0,0,0,${a * 0.60})`); gr.addColorStop(1, "rgba(0,0,0,0)"); g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
   const t = new THREE.CanvasTexture(c), m = new THREE.Mesh(new THREE.PlaneGeometry(w, d), new THREE.MeshBasicMaterial({ map: t, transparent: true, depthWrite: false, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -3 }));
   m.rotation.x = -Math.PI / 2; m.raycast = () => {}; m.renderOrder = 1; return m; };
-{ const b = blob(12.4, 3.4, 0.55); b.position.set(-0.45, 0.014, 0); truck.add(b); }
+{ const b = blob(13.0, 4.1, 0.85); b.position.set(-0.45, 0.014, 0); truck.add(b); }
+{ const contact = blob(0.90, 0.48, 0.8);
+  for (const { g } of wheels) {
+    const pad = contact.clone(); pad.position.set(g.position.x, 0.018, g.position.z); truck.add(pad);
+  }
+}
+// Retain the mesh for raycasts and as a transform for its Blender replacement.
+const pickSurface = new THREE.MeshBasicMaterial({ visible: false });
+function hideSurface(m) {
+  if (faded.has(m)) faded.delete(m); /* the faded copy is shared and kept (see updateFade) */
+  m.material = pickSurface; m.castShadow = m.receiveShadow = false;
+}
 // Blender-made tanker (blender/build_tanker.py): one body plus one wheel copied onto each wheel pivot, so rolling and
 // steering stay as they are. The code-built meshes are only hidden (hotspots still pick them); if the file fails they stay.
 new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath("https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/libs/draco/gltf/")).load("tex/tanker.glb", (g) => {
   const body = g.scene.getObjectByName("tanker_body"), wheel = g.scene.getObjectByName("tanker_wheel");
   if (!body || !wheel) return;
   for (const o of [body, wheel]) o.traverse((m) => { if (m.isMesh) m.castShadow = m.receiveShadow = true; });
+  body.traverse((m) => { const x = m.material; if (m.isMesh && x?.name === "White coated steel") { // LOOK: painted steel is a dielectric: metal reflected the blue sky and turned the white paint grey-blue
+    x.metalnessMap = null; x.metalness = 0; x.clearcoat = 0.5; x.clearcoatRoughness = 0.22; x.roughness = Math.max(x.roughness, 0.4); /* LOOK: a mirror-sharp coat blew out to white at eye level */ x.needsUpdate = true; } });
   for (const c of [...truck.children]) {
     if (c.isGroup) { c.children.forEach((m) => (m.visible = false)); const w = wheel.clone(); if (c.position.z < 0) w.rotation.y = Math.PI; c.add(w); }
+    else if (ladderMeshes.includes(c)) hideSurface(c);
     else if (c.isMesh && c.renderOrder !== 1) c.visible = false;   // keep the contact shadow
   }
+  trimShadows(body);
   truck.add(body);
+  parkedTruck.children.forEach(retire);
+  const parkedBody = body.clone();
+  trimShadows(parkedBody, 0.6); /* the truck in the next lane: only its big panels throw a shadow */
+  parkedBody.traverse(m => {
+    if (m.material?.name === "cab_paint") {
+      m.material = m.material.clone(); m.material.color.setHex(0x798e9a);
+    }
+  });
+  parkedTruck.add(parkedBody);
+  for (const { g: pivot } of wheels) {
+    const copy = wheel.clone(); copy.position.copy(pivot.position);
+    if (pivot.position.z < 0) copy.rotation.y = Math.PI;
+    parkedTruck.add(copy);
+  }
   fadeList = null; // let the see-through check pick up the new meshes
 }, undefined, () => {});
 const PARK = V(4.15, 0, 0), WB = 7.45, TRUCK_X = [-8.6, 2.3], TRUCK_Z = 1.3; // rear-axle pivot at the bay, wheelbase, body outline around the pivot
 const drive = { on: false, v: 0, steer: 0, P: PARK.clone(), yaw: 0, hitAt: -9, fastAt: -9 };
 function truckHome() { return !drive.on && drive.P.distanceToSquared(PARK) < 1e-6 && Math.abs(drive.yaw) < 1e-6; }
 // truck side control box with the grounding socket
-box(0.5, 0.32, 0.14, mat.steel, V(-1.4, 1.05, -1.2));
+const truckBoxCode = box(0.5, 0.32, 0.14, mat.steel, V(-1.4, 1.05, -1.2));
 const socket = cyl(0.045, 0.06, M(0x2f9e4f), V(-1.4, 1.05, -1.29)); socket.rotation.x = Math.PI / 2;
 
-// oil stains and tyre marks on the concrete under the parked tanker (soft decals drawn in code)
-{ const stain = (() => { const c = document.createElement("canvas"); c.width = c.height = 128; const g = c.getContext("2d");
-    for (let i = 0; i < 7; i++) { const x = 30 + srnd() * 68, y = 30 + srnd() * 68, r = 14 + srnd() * 34, gr = g.createRadialGradient(x, y, 0, x, y, r);
-      gr.addColorStop(0, "rgba(25,22,18,0.55)"); gr.addColorStop(1, "rgba(25,22,18,0)"); g.fillStyle = gr; g.fillRect(0, 0, 128, 128); }
-    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t; })();
-  const dm = new THREE.MeshStandardMaterial({ map: stain, transparent: true, depthWrite: false, roughness: 0.35, polygonOffset: true, polygonOffsetFactor: -2 });
-  for (const [x, z, s] of [[-2.2, 0.1, 2.6], [1.0, -0.2, 2.0], [3.6, 0.3, 1.6], [-0.4, 0.5, 1.4]]) {
-    const d = new THREE.Mesh(new THREE.PlaneGeometry(s, s * 0.8), dm); d.rotation.x = -Math.PI / 2; d.rotation.z = srnd() * Math.PI; d.position.set(x, 0.012, z); d.receiveShadow = true; d.raycast = () => {}; scene.add(d); }
+// Local oil drips sit just above the lane and yard, with a slightly wet finish.
+{
+  const oil = M(0x302d28, { alphaMap: texL.load("tex/oil_mask.jpg"), transparent: true,
+    depthWrite: false, roughness: 0.36, polygonOffset: true, polygonOffsetFactor: -2 });
+  for (const [x,z,w,d,angle] of [[-3.76,-2.12,1.52,.98,.38],[-1.45,-2.61,.83,.55,-.78],[3.47,-.87,1.75,1.22,2.28]]) {
+    const mark = flat(w, d, oil, x, z, z < -1.5 ? .046 : .012, angle);
+    mark.raycast = () => {};
+  }
 }
 // ---------- ground-level equipment on the island ----------
+const islandFrom = scene.children.length, originalControls = new Set();
 // discharge rod (current practice)
 cyl(0.16, 0.04, mat.post, V(-4.2, 0.18, -3.1));
 const rodPole = cyl(0.03, 1.0, M(0x7a817d, { metalness: 0.4 }), V(-4.2, 0.68, -3.1));
@@ -808,12 +938,12 @@ const ROD_TOP = V(-4.2, 1.22, -3.1);
 box(0.1, 1.2, 0.1, mat.post, V(1.3, 0.76, -3.15));
 const lcBox = box(0.62, 0.56, 0.24, M(0x9aa7a8, { metalness: 0.35, roughness: 0.55 }), V(1.3, 1.5, -3.1));
 const scr = canvasTex(256, 192);
-screenPlane(scr, 0.27, 0.2, V(1.2, 1.56, -2.975));
+originalControls.add(screenPlane(scr, 0.27, 0.2, V(1.2, 1.56, -2.975)));
 box(0.2, 0.2, 0.01, mat.steel, V(1.47, 1.56, -2.976));           // keypad
 const estop = cyl(0.045, 0.05, mat.red, V(1.38, 1.32, -2.96)); estop.rotation.x = Math.PI / 2;
 for (const [y, w] of [[1.665, 0.31], [1.455, 0.31]]) box(w, 0.012, 0.012, M(0x2a2d2c), V(1.2, y, -2.972));     // screen bezel
 for (const x of [1.045, 1.355]) box(0.012, 0.22, 0.012, M(0x2a2d2c), V(x, 1.56, -2.972));
-[0x3fb07f, 0xe0a020, 0xc0392b].forEach((c, i) => { const l = cyl(0.016, 0.02, M(c, { emissive: c, emissiveIntensity: i === 0 ? 0.8 : 0.1 }), V(1.4 + i * 0.05, 1.71, -2.97)); l.rotation.x = Math.PI / 2; }); // status lamps
+[0x3fb07f, 0xe0a020, 0xc0392b].forEach((c, i) => { const l = cyl(0.016, 0.02, M(c, { emissive: c, emissiveIntensity: i === 0 ? 0.8 : 0.1 }), V(1.4 + i * 0.05, 1.71, -2.97)); originalControls.add(l); l.rotation.x = Math.PI / 2; }); // status lamps
 const bypass = cyl(0.03, 0.04, mat.yellow, V(1.5, 1.32, -2.965)); bypass.rotation.x = Math.PI / 2;
 const LC_POS = V(1.3, 1.5, -3.0);
 // Coriolis mass flow meter: flanged spool, bent measuring tubes under it, transmitter with display on top
@@ -827,9 +957,9 @@ const METER = V(2.1, 0.78, -3.55);
   cyl(0.035, 0.22, mat.steel, V(METER.x, METER.y + 0.15, METER.z), scene, 10);
   box(0.3, 0.24, 0.16, M(0x5f7d95, { metalness: 0.35, roughness: 0.5 }), V(METER.x, METER.y + 0.36, METER.z)); }
 const mfm = canvasTex(256, 192);
-screenPlane(mfm, 0.24, 0.18, V(METER.x, METER.y + 0.36, METER.z + 0.081));
+originalControls.add(screenPlane(mfm, 0.24, 0.18, V(METER.x, METER.y + 0.36, METER.z + 0.081)));
 const sign = canvasTex(512, 660);
-screenPlane(sign, 0.72, 0.93, V(1.3, 2.33, -3.08));
+originalControls.add(screenPlane(sign, 0.72, 0.93, V(1.3, 2.33, -3.08)));
 box(0.76, 0.97, 0.03, mat.frame, V(1.3, 2.33, -3.1));
 // grounding junction box with the coiled connector cable
 box(0.08, 1.0, 0.08, mat.post, V(-0.7, 0.66, -3.15));
@@ -851,6 +981,8 @@ for (const x of [-0.08, 0.08]) box(0.035, 0.6, 0.012, rackMat, V(x, 1.3, 0.03), 
 const RACK_POS = V(6.2, 1.25, -3.02);
 
 // ---------- top loading: lifeline rail, upper LC, loading arm ----------
+const islandCode = scene.children.slice(islandFrom).filter((o) => o.isMesh && o !== chock);
+const upperFrom = topOnly.children.length;
 const rail = cyl(0.03, 9.6, mat.steel, V(2.6, 5.4, -0.3), topOnly, 12); rail.rotation.z = Math.PI / 2;
 for (const x of [7.2, 2.6, -2.0]) box(0.04, 0.9, 0.04, mat.frame, V(x, 5.85, -0.3), topOnly);
 const anchor = box(0.12, 0.09, 0.09, mat.harness, V(6.8, 5.34, -0.3), topOnly);
@@ -859,16 +991,18 @@ const HOOK_REST = V(7.1, 1.85, -1.25);
 const lifeHook = mesh(new THREE.TorusGeometry(0.05, 0.013, 8, 20), M(0xb9bfbc, { metalness: 0.7, roughness: 0.35 }), HOOK_REST, topOnly);
 box(0.04, 1.1, 0.04, mat.frame, V(0.8, 5.25, 0.62), topOnly);   // drop rod holding the upper LC
 const ulcBox = box(0.36, 0.42, 0.16, M(0x9aa7a8, { metalness: 0.35, roughness: 0.55 }), V(0.8, 4.55, 0.6), topOnly);
-screenPlane(scr, 0.2, 0.15, V(0.85, 4.62, 0.518), topOnly, Math.PI);
+originalControls.add(screenPlane(scr, 0.2, 0.15, V(0.85, 4.62, 0.518), topOnly, Math.PI));
 const readyBtn = cyl(0.035, 0.03, M(0x2f9e4f), V(0.68, 4.44, 0.51), topOnly); readyBtn.rotation.x = Math.PI / 2;
 const ulcLamp = cyl(0.025, 0.02, M(0x555a57), V(0.9, 4.44, 0.515), topOnly); ulcLamp.rotation.x = Math.PI / 2;
 const ULC_POS = V(0.8, 4.5, 0.52);
 cyl(0.12, 5.0, mat.pipe, V(0.2, 2.6, -3.55), topOnly, 16);       // loading arm riser
 box(0.5, 0.25, 0.5, mat.post, V(0.2, 0.28, -3.55), topOnly);
+const upperCode = topOnly.children.slice(upperFrom);
 const led = canvasTex(320, 160);
-box(0.9, 0.5, 0.1, mat.dark, V(-3.2, 4.7, -1.2)).rotation.y = Math.PI / 2 + 0.6;
+const ledCase = box(0.9, 0.5, 0.1, mat.dark, V(-3.2, 4.7, -1.2)); ledCase.rotation.y = Math.PI / 2 + 0.6;
+islandCode.push(ledCase);
 { const p = screenPlane(led, 0.82, 0.42, V(-3.2, 4.7, -1.2), scene, Math.PI / 2 + 0.6); p.translateZ(0.056); }
-box(0.04, 1.5, 0.04, mat.frame, V(-3.2, 5.65, -1.2));
+islandCode.push(box(0.04, 1.5, 0.04, mat.frame, V(-3.2, 5.65, -1.2)));
 // top loading truck valves (drain / compartment)
 const valves = new THREE.Group(); topOnly.add(valves);
 for (const x of [-0.75, -0.4]) { const c = cyl(0.08, 0.22, M(0x55595a, { metalness: 0.5 }), V(x, 1.0, -1.25), valves); c.rotation.x = Math.PI / 2; }
@@ -876,11 +1010,14 @@ const valveHandle = box(0.5, 0.05, 0.05, M(0xc0392b), V(-0.57, 1.14, -1.36), val
 const VALVE_POS = V(-0.57, 1.05, -1.3);
 
 // ---------- bottom loading: couplers, overhead hoses A/B, vapor recovery hose ----------
+const bottomFrom = bottomOnly.children.length;
 const COUPLER_X = [-0.2, 0.3, 0.8, 1.3, 1.8, 2.3];
 for (const x of COUPLER_X) { const c = cyl(0.09, 0.2, mat.steel, V(x, 0.95, -1.25), bottomOnly); c.rotation.x = Math.PI / 2; }
+const portCode = bottomOnly.children.slice(bottomFrom);
 { const h = cyl(0.14, 4.6, mat.pipe, V(1.2, 4.45, -2.95), bottomOnly, 16); h.rotation.z = Math.PI / 2; }
 box(0.08, 1.9, 0.08, mat.yellow, V(3.6, 1.1, -3.15), bottomOnly);
 box(0.3, 0.06, 0.2, mat.yellow, V(3.6, 1.95, -3.05), bottomOnly);
+const bottomCode = bottomOnly.children.slice(bottomFrom + portCode.length);
 const vaporPort = cyl(0.1, 0.12, mat.steel, V(2.75, 1.5, -1.24), bottomOnly); vaporPort.rotation.x = Math.PI / 2;
 
 // ---------- driver rig ----------
@@ -934,18 +1071,182 @@ for (const [side, x] of [["L", 0.232], ["R", -0.232]]) {
   mesh(new THREE.SphereGeometry(0.046, 14, 10), mJacket, V(0, 0, 0), el);                                   // elbow
   mesh(new THREE.CylinderGeometry(0.045, 0.036, 0.25, 14), mJacket, V(0, -0.125, 0), el);                  // forearm narrowing to the wrist
   { const c = mesh(new THREE.CylinderGeometry(0.041, 0.037, 0.05, 14), mGlove, V(0, -0.255, 0), el); }      // glove cuff over the sleeve end
-  { const h = mesh(new THREE.SphereGeometry(0.045, 16, 12), mGlove, V(0, -0.315, 0.005), el); h.scale.set(0.85, 1.25, 0.6); }   // mitten-shaped glove
-  { const th = mesh(new THREE.SphereGeometry(0.018, 10, 8), mGlove, V(side === "L" ? -0.034 : 0.034, -0.295, 0.016), el); th.scale.set(1, 1.6, 1); } // thumb
+  const hand = new THREE.Group(); hand.position.y = -0.25; el.add(hand);
+  { const h = mesh(new THREE.SphereGeometry(0.045, 16, 12), mGlove, V(0, -0.065, 0.005), hand); h.scale.set(0.85, 1.25, 0.6); }   // mitten-shaped glove
+  { const th = mesh(new THREE.SphereGeometry(0.018, 10, 8), mGlove, V(side === "L" ? -0.034 : 0.034, -0.045, 0.016), hand); th.scale.set(1, 1.6, 1); } // thumb
   const tip = new THREE.Object3D(); tip.position.set(0, side === "L" ? -0.25 : -0.35, 0); el.add(tip);
   el.rotation.y = side === "L" ? -0.45 : 0.45;
-  arms[side] = { sh, el, tip, side };
+  arms[side] = { sh, el, hand, tip };
 }
-const wristL = arms.L.tip;
+let wristL = arms.L.tip;
 const harness = new THREE.Group(); rig.add(harness);
 for (const x of [-0.07, 0.07]) for (const z of [0.142, -0.142]) hide(box(0.045, 0.46, 0.005, mat.harness, V(x, 1.22, z), harness));
 { const belt = hide(mesh(new THREE.CylinderGeometry(0.168, 0.165, 0.045, 32, 1, true), mat.harness, V(0, 0.99, 0), harness)); belt.scale.set(1.08, 1, 0.82); }
 for (const x of [-0.1, 0.1]) { mesh(new THREE.CylinderGeometry(0.088, 0.085, 0.04, 20, 1, true), mat.harness, V(x, 0.8, 0), harness); }
 const dRing = mesh(new THREE.TorusGeometry(0.04, 0.01, 8, 20), mat.steel, V(0, 1.38, -0.155), harness);
+
+// ---------- MPFB worker (tex/worker.glb, blender/build_worker.py) ----------
+const driverMeshes = [];
+rig.traverse((o) => { if (o.isMesh) driverMeshes.push(o); });
+const harnessParts = [];
+let updateWorkerBones = null, workerHands = null, workerFeet = null;
+new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath("https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/libs/draco/gltf/")).load("tex/worker.glb", ({ scene: worker }) => {
+  const bones = new Map();
+  worker.traverse((o) => {
+    if (o.isBone) bones.set(o.name.replace(/^mixamorig:?/, ""), o);
+    if (o.isSkinnedMesh) {
+      o.frustumCulled = false;
+      o.castShadow = o.receiveShadow = true;
+    }
+  });
+  const gear = ["gear_harness", "gear_legloop_L", "gear_legloop_R"].map((name) => worker.getObjectByName(name));
+  const hands = {};
+  for (const [side, name] of [["R", "Right"], ["L", "Left"]]) {
+    hands[side] = {
+      arm: bones.get(name + "Arm"), forearm: bones.get(name + "ForeArm"), hand: bones.get(name + "Hand"),
+      index: bones.get(name + "HandIndex3"), middle: bones.get(name + "HandMiddle1"),
+    };
+  }
+  const ankle = (i) => knees[i].children.find((c) => c.isGroup);
+  const joints = [
+    ["RightUpLeg", legs[0]], ["RightLeg", knees[0]], ["RightFoot", ankle(0)],
+    ["LeftUpLeg", legs[1]], ["LeftLeg", knees[1]], ["LeftFoot", ankle(1)],
+    ["RightArm", arms.R.sh], ["RightForeArm", arms.R.el, 0.45],
+    ["LeftArm", arms.L.sh], ["LeftForeArm", arms.L.el, -0.45], ["Head", headG]
+  ];
+  if (gear.some((o) => !o) || joints.some(([name, joint]) => !bones.has(name) || !joint) ||
+      Object.values(hands).some((hand) => Object.values(hand).some((bone) => !bone))) {
+    console.warn("tex/worker.glb is missing driver bones or harness parts");
+    return;
+  }
+
+  // The unattached scene is already in rig space. Limb bones are aimed along the hand-built segments
+  // (hip -> knee -> ankle, shoulder -> elbow -> hand), so knees and elbows land where the rig puts them
+  // even though the body's rest limbs do not hang exactly like the rig's. Feet and head copy the joint's turn.
+  const AIM = { RightUpLeg: () => knees[0], RightLeg: () => ankle(0), LeftUpLeg: () => knees[1], LeftLeg: () => ankle(1),
+    RightArm: () => arms.R.el, RightForeArm: () => arms.R.tip, LeftArm: () => arms.L.el, LeftForeArm: () => arms.L.tip };
+  const CHILD = { RightUpLeg: "RightLeg", RightLeg: "RightFoot", LeftUpLeg: "LeftLeg", LeftLeg: "LeftFoot",
+    RightArm: "RightForeArm", RightForeArm: "RightHand", LeftArm: "LeftForeArm", LeftForeArm: "LeftHand" };
+  const up = new THREE.Vector3(0, 1, 0);
+  worker.updateMatrixWorld(true);
+  for (const hand of Object.values(hands)) {
+    hand.bind = worldQ(hand.hand);
+    hand.rest = hand.hand.quaternion.clone();
+  }
+  const mapped = joints.map(([name, joint, yaw = 0]) => {
+    const bone = bones.get(name);
+    const rest = bone.getWorldQuaternion(new THREE.Quaternion());
+    const out = { joint, bone, rest, aim: AIM[name] && AIM[name]() };
+    if (out.aim) out.dir = bones.get(CHILD[name]).getWorldPosition(new THREE.Vector3()).sub(bone.getWorldPosition(new THREE.Vector3())).normalize();
+    else out.offset = new THREE.Quaternion().setFromAxisAngle(up, -yaw).multiply(rest);
+    return out;
+  });
+  worker.position.y -= 0.001; // exported boot soles are 1 mm above the rig origin
+  rig.add(worker);
+  const head = bones.get("Head");
+  const target = new THREE.Quaternion(), parent = new THREE.Quaternion(), rigQ = new THREE.Quaternion(), swing = new THREE.Quaternion();
+  const pa = new THREE.Vector3(), pb = new THREE.Vector3(), fwd = new THREE.Vector3(0, 0, 1), dq = new THREE.Quaternion();
+  const BODY = ["Hips", "Spine", "Spine1", "Spine2", "Neck", "LeftShoulder", "RightShoulder"].filter((n) => bones.has(n));
+  const wRest = new Map(BODY.map((n) => [n, bones.get(n).quaternion.clone()]));
+  const copyClip = () => {
+    if (!YB.byName) return;
+    for (const n of BODY) {
+      const joint = YB.byName.get(n), rest = YB.neutralQ?.get(n) ?? YB.restQ.get(n);
+      if (!joint || !rest) continue;
+      if (n === "Hips") {
+        // Convert the yaw-free rig-space swing to the source joint's bind axes.
+        dq.copy(YB.hipsBind).invert().multiply(YB.hipsSwing).multiply(YB.hipsBind);
+      } else dq.copy(rest).invert().multiply(joint.quaternion);
+      bones.get(n).quaternion.copy(wRest.get(n)).multiply(dq);
+    }
+  };
+  // The clip was made for a slim X Bot; with a jacket and vest on, its hanging arms stand off the body. Bring hanging
+  // arms in a little (fades out as the arm lifts, so reaches and the ladder are untouched).
+  const ADDUCT = 0.07; /* 0.13 rolled the shoulders inward on the workwear body; 0.07 after the upright rest pose (body1) brings the hands to the thighs without that */ mapped.forEach((m, i) => { m.side = /^Left(Fore)?Arm$/.test(joints[i][0]) ? 1 : /^Right(Fore)?Arm$/.test(joints[i][0]) ? -1 : 0; });
+  // Twist: pointing a bone along its segment by the shortest turn leaves its roll to chance, so elbows (and knees)
+  // rolled outward or differently left and right. Each limb also keeps its bend plane: the side the elbow/knee bends
+  // to in the hand-built rig (shoulder-elbow-hand) is matched to the side it bends to on the body at rest (forearms
+  // fold forward, shins fold back). A nearly straight limb has no bend plane, so it falls back to the shortest turn.
+  const CHAIN = { RightArm: ["R", 1], RightForeArm: ["R", 1], LeftArm: ["L", 1], LeftForeArm: ["L", 1],
+    RightUpLeg: [0, -1], RightLeg: [0, -1], LeftUpLeg: [1, -1], LeftLeg: [1, -1] };
+  mapped.forEach((m, i) => { const c = CHAIN[joints[i][0]]; if (!c || !m.dir) return;
+    m.chain = typeof c[0] === "string" ? [arms[c[0]].sh, arms[c[0]].el, arms[c[0]].tip] : [legs[c[0]], knees[c[0]], ankle(c[0])];
+    m.upper = /(Arm|UpLeg)$/.test(joints[i][0]) && !/Fore/.test(joints[i][0]);
+    m.restLocal = m.bone.quaternion.clone(); m.dirLocal = m.dir.clone().applyQuaternion(m.rest.clone().invert());
+    // the hinge runs across the body (elbows fold forward, knees back); the bones' own axes sit diagonally on this rig
+    const n = m.dir.clone().cross(new THREE.Vector3(0, 0, c[1])); n.sub(m.dir.clone().multiplyScalar(n.dot(m.dir))).normalize();
+    m.restInv = new THREE.Matrix4().makeBasis(m.dir, n, m.dir.clone().cross(n)).transpose(); }); // a rotation: its inverse is its transpose
+  const ca = new THREE.Vector3(), cb = new THREE.Vector3(), cc = new THREE.Vector3(), bn = new THREE.Vector3(), bx = new THREE.Vector3();
+  const basis = new THREE.Matrix4(), full = new THREE.Quaternion();
+  const bendAt = (m, dir) => { // turn that sends the rest bone direction to `dir` with the bend plane kept; null if the limb is straight
+    m.chain[0].getWorldPosition(ca); m.chain[1].getWorldPosition(cb); m.chain[2].getWorldPosition(cc);
+    cc.sub(cb).applyQuaternion(rigQ); cb.sub(ca).applyQuaternion(rigQ);
+    bn.crossVectors(cb.normalize(), cc.normalize()); const len = bn.length(); if (len < 0.02) return 0;
+    if (m.side) bn.applyAxisAngle(fwd, -m.side * ADDUCT * Math.max(0, -dir.y) ** 2);
+    bn.sub(bx.copy(dir).multiplyScalar(bn.dot(dir))).normalize();
+    basis.makeBasis(dir, bn, bx.crossVectors(dir, bn)).multiply(m.restInv);
+    full.setFromRotationMatrix(basis); return Math.min(1, (len - 0.02) / 0.2); };
+  updateWorkerBones = () => {
+    // Work in rig space; parent-first order lets each child see its parent's newly posed orientation.
+    rig.getWorldQuaternion(rigQ).invert();
+    copyClip();
+    for (const m of mapped) {
+      if (m.aim) {
+        m.joint.getWorldPosition(pa); m.aim.getWorldPosition(pb);
+        pb.sub(pa).applyQuaternion(rigQ).normalize();
+        if (m.side) { const w = Math.max(0, -pb.y) ** 2; pb.applyAxisAngle(fwd, -m.side * ADDUCT * w); }
+        if (m.chain && !m.upper) { // forearm / shin: keep the roll the upper bone gave it (hand and foot stay as at rest
+          // relative to the limb) and only fold it from there to the segment's direction
+          m.bone.parent.getWorldQuaternion(parent).premultiply(rigQ);
+          target.copy(parent).multiply(m.restLocal);
+          swing.setFromUnitVectors(pa.copy(m.dirLocal).applyQuaternion(target), pb); target.premultiply(swing);
+        } else {
+          swing.setFromUnitVectors(m.dir, pb);
+          const w = m.chain ? bendAt(m, pb) : 0; if (w > 0) swing.slerp(full, w);
+          target.copy(swing).multiply(m.rest);
+        }
+      } else target.copy(rigQ).multiply(m.joint.getWorldQuaternion(parent)).multiply(m.offset);
+      m.bone.parent.getWorldQuaternion(parent).premultiply(rigQ);
+      m.bone.quaternion.copy(parent.invert().multiply(target));
+      m.bone.updateMatrixWorld(true);
+    }
+    const sourceHands = YB.handBind && (YB.acts[act?.motion] || YB.cur === "lever_pull" || YB.cur.startsWith("ladder_"));
+    const driverQ = sourceHands ? worldQ(driver) : null;
+    for (const [side, hand] of Object.entries(hands)) {
+      hand.hand.quaternion.copy(hand.rest);
+      if (!sourceHands) continue;
+      const bind = YB.handBind[side];
+      if (!hand.sourceToWorker) {
+        const align = new THREE.Quaternion().setFromUnitVectors(UP.clone().applyQuaternion(bind), UP.clone().applyQuaternion(hand.bind));
+        hand.sourceToWorker = bind.clone().invert().multiply(align.invert()).multiply(hand.bind);
+      }
+      const pose = driverQ.clone().multiply(inverseHipsYaw).multiply(driverQ.clone().invert())
+        .multiply(worldQ(YB.bones["h" + side])).multiply(hand.sourceToWorker);
+      setWorldQ(hand.hand, pose);
+      // The clip turns the hand by twisting the forearm; the worker's forearm is only aimed, so all of that twist
+      // landed in the wrist (up to 170 degrees). Share it like a real arm: 60 % forearm, the rest in the wrist,
+      // wrist twist at most 45 degrees.
+      const tw = hand.rest.clone().invert().multiply(hand.hand.quaternion);
+      let a = 2 * Math.atan2(tw.y, tw.w); a = Math.atan2(Math.sin(a), Math.cos(a));
+      const share = THREE.MathUtils.clamp(0.6 * a, -1.2, 1.2), left = THREE.MathUtils.clamp(a - share, -0.78, 0.78) - (a - share);
+      _twistQ.setFromAxisAngle(UP, share); hand.hand.parent.quaternion.multiply(_twistQ);
+      hand.hand.quaternion.premultiply(_twistQ.invert());
+      if (left) hand.hand.quaternion.multiply(_twistQ.setFromAxisAngle(UP, left));
+    }
+    head.scale.setScalar(currentView === "fp" ? 0.001 : 1);
+  };
+  workerHands = hands;
+  workerFeet = ["Right", "Left"].map((side) => ["UpLeg", "Leg", "Foot"].map((name) => bones.get(side + name)));
+  wristL = hands.L.hand;
+  updateWorkerBones();
+  for (const mesh of driverMeshes) {
+    mesh.visible = false;
+    const i = headParts.indexOf(mesh);
+    if (i >= 0) headParts.splice(i, 1);
+  }
+  harnessParts.push(...gear);
+  for (const part of harnessParts) part.visible = state.harnessOn;
+}, undefined, (e) => console.warn("tex/worker.glb:", e));
 
 // ---------- Mixamo motion for the hand-built driver ----------
 // tex/driver.glb holds an invisible Mixamo skeleton (X Bot) and its motion clips. The driver above keeps its look:
@@ -953,82 +1254,134 @@ const dRing = mesh(new THREE.TorusGeometry(0.04, 0.01, 8, 20), mat.steel, V(0, 1
 // If the file fails to load, the hand-built motion stays.
 const YB = { mixer: null, acts: {}, cur: "", seg: null, bones: null, rest: 0 };
 new GLTFLoader().load("tex/driver.glb", (g) => {
-  const m = g.scene; m.scale.setScalar(0.0097); m.visible = false; // centimetres to metres: a 1.75 m skeleton, never drawn
-  driver.add(m); // beside the rig, not inside it: the rig moves to follow it
+  const m = g.scene; m.scale.setScalar(0.0097); m.visible = false;
+  driver.add(m);
+  const byName = new Map(), restQ = new Map();
+  m.traverse((o) => {
+    if (!o.name.startsWith("mixamorig")) return;
+    const rest = o.quaternion.clone();
+    byName.set(o.name, o);
+    restQ.set(o.name, rest);
+    // The source also has empty same-name markers. Prefer the joints with bind transforms for aliases.
+    const node = g.parser.json.nodes[g.parser.associations.get(o)?.nodes];
+    const name = (node?.name ?? o.name).replace(/^mixamorig:?/, "");
+    if (!byName.has(name) || node?.translation || node?.rotation || node?.matrix) {
+      byName.set(name, o);
+      restQ.set(name, rest);
+    }
+  });
+  const bone = (n) => byName.get(n);
+  YB.bones = { hips: bone("Hips"), aL: bone("LeftArm"), eL: bone("LeftForeArm"), hL: bone("LeftHand"),
+    aR: bone("RightArm"), eR: bone("RightForeArm"), hR: bone("RightHand"),
+    uL: bone("LeftUpLeg"), kL: bone("LeftLeg"), fL: bone("LeftFoot"),
+    uR: bone("RightUpLeg"), kR: bone("RightLeg"), fR: bone("RightFoot") };
+  YB.byName = byName;
+  YB.restQ = restQ;
+  YB.hipsBind = driver.getWorldQuaternion(new THREE.Quaternion()).invert()
+    .multiply(YB.bones.hips.getWorldQuaternion(new THREE.Quaternion()));
+  YB.handBind = Object.fromEntries(["R", "L"].map((side) => [side,
+    worldQ(driver).invert().multiply(worldQ(YB.bones["h" + side]))]));
   YB.mixer = new THREE.AnimationMixer(m);
   for (const c of g.animations) YB.acts[c.name] = YB.mixer.clipAction(c);
-  YB.acts.idle.play(); YB.cur = "idle"; YB.mixer.update(0);
-  const bone = (n) => m.getObjectByName("mixamorig" + n);
-  YB.bones = { hips: bone("Hips"), aL: bone("LeftArm"), eL: bone("LeftForeArm"), hL: bone("LeftHand"), aR: bone("RightArm"), eR: bone("RightForeArm"), hR: bone("RightHand"),
-    uL: bone("LeftUpLeg"), kL: bone("LeftLeg"), fL: bone("LeftFoot"), uR: bone("RightUpLeg"), kR: bone("RightLeg"), fR: bone("RightFoot") };
-  YB.rest = YB.bones.hips.getWorldPosition(V(0, 0, 0)).y - driver.position.y;
+  YB.idle = YB.acts.idle_sym ? "idle_sym" : "idle"; /* symmetric stand when the clip file has it */
+  YB.acts[YB.idle].play(); YB.cur = YB.idle; YB.mixer.update(0);
+  // Shoulders are measured from the standing pose, not the T-pose: the clip's own lopsided idle shrug stays out and the
+  // worker's symmetric shoulders move only by what a clip adds (raising, reaching).
+  YB.neutralQ = new Map(["LeftShoulder", "RightShoulder"].map((n) => [n, byName.get(n)?.quaternion.clone()]));
+  YB.rest =YB.bones.hips.getWorldPosition(V(0, 0, 0)).y - driver.position.y;
 }, undefined, () => {});
-const _yb = new THREE.Vector3();
-const _q = new THREE.Quaternion(), _up = new THREE.Vector3(0, 1, 0);
-const DOWN = new THREE.Vector3(0, -1, 0), _q2 = new THREE.Quaternion();
-function ybFollow(holdingLever) { // copy the skeleton's limb directions onto the hand-built joints
-  const B_ = YB.bones;
-  // Each segment (upper arm, forearm, thigh, shin) is pointed the way the skeleton's segment points, after turning
-  // the skeleton back by its hips' own turn (the ladder clips turn the body round by 180 degrees). Copying directions
-  // rather than hand and foot positions keeps elbows and knees bending the way the clip bends them.
-  const H = driver.worldToLocal(B_.hips.getWorldPosition(new THREE.Vector3()));
-  _q.copy(driver.getWorldQuaternion(new THREE.Quaternion())).invert().multiply(B_.hips.getWorldQuaternion(new THREE.Quaternion()));
-  const f = new THREE.Vector3(0, 0, 1).applyQuaternion(_q), yaw = Math.atan2(f.x, f.z);
-  const P = (o) => driver.worldToLocal(o.getWorldPosition(new THREE.Vector3())).applyAxisAngle(_up, -yaw);
-  const dir = (a, b) => P(b).sub(P(a)).normalize();
-  const aim = (root, mid, a, b, c) => { root.quaternion.setFromUnitVectors(DOWN, dir(a, b)); _q2.copy(root.quaternion).invert(); mid.quaternion.setFromUnitVectors(DOWN, dir(b, c).applyQuaternion(_q2)); };
-  rig.position.y = H.y - YB.rest + jump.h;
-  // a hand working on equipment keeps the hand-built reach, so it lands on the real handle or button
-  const busyL = state.reachL && look.target, busyR = (state.reach && look.target) || holdingLever;
-  if (busyL) { arms.L.sh.rotation.y = 0; arms.L.el.rotation.y = 0; } else aim(arms.L.sh, arms.L.el, B_.aL, B_.eL, B_.hL);
-  if (busyR) { arms.R.sh.rotation.y = 0; arms.R.el.rotation.y = 0; } else aim(arms.R.sh, arms.R.el, B_.aR, B_.eR, B_.hR);
-  aim(legs[0], knees[0], B_.uR, B_.kR, B_.fR); // legs[0] sits at -x: the driver's right
-  aim(legs[1], knees[1], B_.uL, B_.kL, B_.fL);
-  for (let i = 0; i < 2; i++) { const an = knees[i].children.find((c) => c.isGroup); if (an) an.quaternion.copy(legs[i].quaternion).multiply(knees[i].quaternion).invert(); } // soles stay level
+const DOWN = V(0, -1, 0), UP = V(0, 1, 0), _twistQ = new THREE.Quaternion();
+const hipsYaw = new THREE.Quaternion(), inverseHipsYaw = new THREE.Quaternion();
+YB.hipsSwing = new THREE.Quaternion();
+function ybBody() {
+  const delta = driver.getWorldQuaternion(new THREE.Quaternion()).invert()
+    .multiply(YB.bones.hips.getWorldQuaternion(new THREE.Quaternion()))
+    .multiply(YB.hipsBind.clone().invert());
+  hipsYaw.set(0, delta.y, 0, delta.w).normalize();
+  inverseHipsYaw.copy(hipsYaw).invert();
+  YB.hipsSwing.copy(delta).multiply(inverseHipsYaw);
 }
-const LADDER_CLIP = { up: new Map(), down: new Map() };
+function ybFollow(holdingLever, workClip, ladder) {
+  const B_ = YB.bones;
+  const H = driver.worldToLocal(B_.hips.getWorldPosition(V(0, 0, 0)));
+  const P = (o) => driver.worldToLocal(o.getWorldPosition(V(0, 0, 0))).applyQuaternion(inverseHipsYaw);
+  const dir = (a, b) => P(b).sub(P(a)).normalize();
+  const aim = (root, mid, a, b, c) => {
+    root.quaternion.setFromUnitVectors(DOWN, dir(a, b));
+    mid.quaternion.setFromUnitVectors(DOWN, dir(b, c).applyQuaternion(root.quaternion.clone().invert()));
+  };
+  rig.position.y = H.y - YB.rest + jump.h;
+  if (!ladder && !workClip && state.reachL && look.target) {
+    arms.L.sh.rotation.y = 0; arms.L.el.rotation.y = 0;
+  } else aim(arms.L.sh, arms.L.el, B_.aL, B_.eL, B_.hL);
+  if (!ladder && !workClip && ((state.reach && look.target) || holdingLever)) {
+    arms.R.sh.rotation.y = 0; arms.R.el.rotation.y = 0;
+  } else aim(arms.R.sh, arms.R.el, B_.aR, B_.eR, B_.hR);
+  aim(legs[0], knees[0], B_.uR, B_.kR, B_.fR);
+  aim(legs[1], knees[1], B_.uL, B_.kL, B_.fL);
+  for (let i = 0; i < 2; i++) {
+    const an = knees[i].children.find((c) => c.isGroup);
+    an.quaternion.copy(legs[i].quaternion).multiply(knees[i].quaternion).invert();
+  }
+}
 function ybPlay(name, { loop = true, ts = 1, time = null, fade = 0.25, restart = false } = {}) {
   const a = YB.acts[name]; if (!a) return;
-  a.timeScale = ts;
-  if (YB.cur === name && !restart) return;
+  if (YB.cur === name && !restart) {
+    a.timeScale = ts;
+    if (time !== null) a.time = time;
+    return;
+  }
   const prev = YB.acts[YB.cur];
   a.reset(); a.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce); a.clampWhenFinished = true; a.timeScale = ts;
   if (time !== null) a.time = time;
   a.setEffectiveWeight(1); a.fadeIn(fade).play(); if (prev && prev !== a) prev.fadeOut(fade);
   YB.cur = name;
 }
-function ybPose(dt, walking, onLadder, holdingLever) {
+function ladderClip(onLadder) {
+  if (!onLadder || !act?.walk) return null;
+  const dy = act.walk.y - driver.position.y;
+  /* the whole climb uses the climbing clip: ground -> bumper step -> rungs -> deck edge, and back down,
+     so he never rises or sinks in the standing pose */
+  const name = dy > 0.01 && [S.ladderMount, S.ladderTop, S.ladderLip].includes(act.walk) ? "ladder_up"
+    : dy < -0.01 && [S.ladderTop, S.ladderMount, S.ladderFoot].includes(act.walk) ? "ladder_down" : null;
+  return name && YB.acts[name] ? name : null;
+}
+function ybPose(dt, walking, onLadder, ladder, holdingLever) {
   if (!YB.mixer) return;
-  const w = act && act.walk, dy = w ? w.y - driver.position.y : 0;
-  if (!LADDER_CLIP.up.size) { // which clip each ladder leg of the route plays, going up and coming down
-    LADDER_CLIP.up.set(S.ladderMount, "climbStart").set(S.ladderTop, "climb").set(S.ladderExit, "climbTop");
-    LADDER_CLIP.down.set(S.ladderFoot, "climbStart").set(S.ladderMount, "climb").set(S.ladderTop, "climbTop");
-  }
-  const clip = w && Math.abs(dy) > 0.01 ? (dy > 0 ? LADDER_CLIP.up : LADDER_CLIP.down).get(w) : null;
-  if (clip || onLadder) { // the ladder keeps the hand-built climb (hands and feet on the rungs), not the Mixamo clips
-    ybPlay("idle"); YB.mixer.update(dt);
-    for (const sd of ["L", "R"]) { arms[sd].sh.rotation.y = 0; arms[sd].el.rotation.y = sd === "L" ? -0.45 : 0.45; }
-    for (let i = 0; i < 2; i++) { legs[i].rotation.y = 0; knees[i].rotation.y = 0; const an = knees[i].children.find((c) => c.isGroup); if (an) an.quaternion.identity(); }
-    return;
-  }
-  const reaching = state.reach || state.reachL || holdingLever;
-  if (clip) {
-    const a = YB.acts[clip], dur = a.getClip().duration, rev = dy < 0;
-    if (YB.seg !== act) { // a new leg: stretch the clip over the time the driver takes to cover it
+  const work = act?.motion && YB.acts[act.motion];
+  const leverClip = holdingLever && YB.acts.lever_pull;
+  if (ladder) {
+    const up = ladder === "ladder_up";
+    // At f0, rung-space ankle Y is .55 + 27*.01 (up) or .07 - 12*.01 (down) in build_motions.py.
+    // Subtract .085 m ankle clearance, sign by travel direction, then reduce mod .60: c = .135 m both ways.
+    const c = 0.135, height = driver.position.y - RUNGS[0];
+    const time = THREE.MathUtils.euclideanModulo(((up ? height : -height) + c) / 0.60 * 2.0, 2.0);
+    ybPlay(ladder, { ts: 0, time, fade: 0 });
+  } else if (onLadder && !(walking && act?.walk && Math.abs(act.walk.y - driver.position.y) < 0.02)) {
+    // Keep the existing procedural mount and exit legs.
+    ybPlay(YB.idle);
+  } else if (onLadder) {
+    /* level steps between the top rung and the deck: a few walking steps, not a standing slide */
+    ybPlay("walk_sym", { ts: act.speed / 1.45 * (act.keep ? -1 : 1) });
+  } else if (work) {
+    const ts = act.reverse ? -1 : 1, dur = work.getClip().duration;
+    if (YB.seg !== act) {
       YB.seg = act;
-      const legT = Math.max(0.2, w.distanceTo(driver.position) / act.speed);
-      const ts = clip === "climb" ? act.speed / 0.64 : dur / legT;
-      ybPlay(clip, { loop: clip === "climb", ts: rev ? -ts : ts, time: rev ? dur : 0, restart: true });
+      ybPlay(act.motion, { loop: act.loop, fade: act.fade, restart: true, ts, time: act.reverse ? dur : null });
     }
-  } else if (onLadder) { if (YB.acts[YB.cur]) YB.acts[YB.cur].timeScale = 0; }
-  else if (walking) ybPlay("walk", { ts: (act && act.walk ? act.speed : 1.8) / 1.45 });
-  else if (reaching) {
-    const low = !holdingLever && look.target && look.target.y - driver.position.y < 0.7;
-    if (low) ybPlay("kneel", { loop: false, ts: 3 }); else if (YB.cur !== "kneel") ybPlay("idle"); // the reaching arm itself stays hand-built
-  } else if (YB.cur === "kneel") ybPlay("stand", { loop: false, ts: 3 });
-  else if (YB.cur !== "stand" || !YB.acts.stand.isRunning()) ybPlay("idle");
+    // Sample the same clock that triggers contact, including frames split at contact or clip end.
+    const time = act.reverse ? Math.max(0, dur - act.t) : Math.min(dur, act.t);
+    work.paused = false;
+    work.time = time - ts * dt;
+  } else if (walking) ybPlay("walk_sym", { ts: (act?.walk ? act.speed : 1.8) / 1.45 });
+  else if (leverClip) ybPlay("lever_pull");
+  else ybPlay(YB.idle);
   YB.mixer.update(dt);
-  ybFollow(holdingLever);
+  ybBody();
+  if (onLadder && !ladder) {
+    for (const sd of ["L", "R"]) { arms[sd].sh.rotation.y = 0; arms[sd].el.rotation.y = sd === "L" ? -0.45 : 0.45; }
+    for (let i = 0; i < 2; i++) { legs[i].rotation.y = 0; knees[i].rotation.y = 0; knees[i].children.find((c) => c.isGroup).quaternion.identity(); }
+  } else ybFollow(holdingLever, work || leverClip, ladder);
 }
 
 // ---------- modes ----------
@@ -1067,12 +1420,15 @@ let mode = "top";
 // ---------- things that move between two places ----------
 const T = {
   plug: { on: false, k: 0, a: V(-1.02, 0.98, -2.95), b: V(-1.4, 1.05, -1.36) },
-  chock: { on: false, k: 0, a: V(2.3, 0.12, -2.8), b: V(2.3, 0.12, -1.02) },
+  chock: { on: false, k: 0, a: V(2.3, 0.12, -2.8), b: V(2.3, 0.12, -1.02), drop: 0.05 }, /* drop: block centre below the gripping palm */
   arm: { on: false, k: 0 },
   vapor: { on: false, k: 0, a: V(3.82, 1.2, -2.93), b: V(2.75, 1.5, -1.36) },
 };
 const ease = (k) => k * k * (3 - 2 * k);
-const posOf = (t) => t.a.clone().lerp(t.b, ease(t.k)).add(V(0, Math.sin(Math.PI * t.k) * 0.12, 0));
+/* a part the driver is carrying (t.held) sits in his right palm; otherwise it rests at a or b (k eases between them only
+   when it is switched without the driver, e.g. the side-panel checkbox) */
+const posOf = (t) => t.held ? rightPalm().add(V(0, -(t.drop ?? 0), 0))
+  : t.a.clone().lerp(t.b, ease(t.k)).add(V(0, Math.sin(Math.PI * t.k) * 0.12, 0));
 
 class Coil extends THREE.Curve {
   constructor(a, b, sag, r, turns) { super(); Object.assign(this, { a, b, sag, r, turns }); }
@@ -1116,19 +1472,43 @@ const armCW = box(0.32, 0.26, 0.32, M(0x5d6a66, { metalness: 0.3, roughness: 0.6
 function placeCyl(m, a, b) { const d = b.clone().sub(a); m.position.copy(a).addScaledVector(d, 0.5); m.scale.set(1, d.length(), 1); m.quaternion.setFromUnitVectors(V(0, 1, 0), d.normalize()); }
 const dropPipe = cyl(0.075, 0.95, M(0xb9bfbc, { metalness: 0.6, roughness: 0.4 }), null, topOnly);
 const lever = box(0.04, 0.34, 0.04, M(0xc0392b), null, topOnly);
-function ribMat(base, groove) { // corrugated flexible hose: light/dark rings along the length
-  const t = canvasTex(64, 8); t.g.fillStyle = base; t.g.fillRect(0, 0, 64, 8); t.g.fillStyle = groove; for (let x = 0; x < 64; x += 8) t.g.fillRect(x, 0, 3, 8);
-  t.t.wrapS = THREE.RepeatWrapping; t.t.repeat.set(70, 1); t.t.needsUpdate = true;
-  return M(0xffffff, { map: t.t, roughness: 0.7 });
+// Composite loading hose: rounded corrugations (normal map), a steel helix wire riding in the grooves, a coloured
+// identification stripe along one side and a little rubber sheen. One texture tile = one rib; setTube() keeps the
+// rib pitch constant whatever the hose length (m.userData.pitch).
+function ribMat({ base, groove, wire = "#7d8583", stripe = null, rough = 0.55 }) {
+  const W = 32, H = 64, col = canvasTex(W, H), nrm = document.createElement("canvas"); nrm.width = W; nrm.height = H;
+  const g = col.g, n = nrm.getContext("2d");
+  for (let x = 0; x < W; x++) { // u runs along the hose: one rib per tile
+    const ph = (x + 0.5) / W, h = 0.5 + 0.5 * Math.cos(ph * Math.PI * 2), dh = -Math.sin(ph * Math.PI * 2); // crest at the tile edges, groove in the middle
+    const sh = Math.round(255 * (0.55 + 0.45 * h)); // grooves darker (occlusion)
+    g.fillStyle = `rgb(${sh},${sh},${sh})`; g.fillRect(x, 0, 1, H);
+    const nx = Math.round(128 + 110 * dh * 0.9); n.fillStyle = `rgb(${nx},128,${Math.round(128 + 127 * Math.sqrt(Math.max(0, 1 - (dh * 0.9) ** 2)))})`; n.fillRect(x, 0, 1, H);
+  }
+  g.globalCompositeOperation = "multiply"; g.fillStyle = base; g.fillRect(0, 0, W, H); g.globalCompositeOperation = "source-over";
+  g.fillStyle = wire; g.fillRect(W / 2 - 2, 0, 4, H);                      // helix wire sits in the groove
+  if (stripe) { g.fillStyle = stripe; g.fillRect(0, H * 0.18, W, H * 0.07); } // lay-line stripe along the hose
+  g.fillStyle = groove; g.globalAlpha = 0.25; g.fillRect(W / 2 - 5, 0, 2, H); g.fillRect(W / 2 + 3, 0, 2, H); g.globalAlpha = 1;
+  const nt = new THREE.CanvasTexture(nrm);
+  for (const t of [col.t, nt]) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.needsUpdate = true; }
+  const m = new THREE.MeshPhysicalMaterial({ map: col.t, normalMap: nt, normalScale: new THREE.Vector2(1.2, 1.2), roughness: rough, metalness: 0, clearcoat: 0.25, clearcoatRoughness: 0.45 });
+  return m;
 }
-const hoseTubes = [liveTube(ribMat("#3a3d3c", "#1c1e1d"), 0.07, 12, bottomOnly), liveTube(ribMat("#3a3d3c", "#1c1e1d"), 0.07, 12, bottomOnly)];
+const ribTube = (opts, r, pitch) => { const mat = ribMat(opts), m = liveTube(mat, r, 16, bottomOnly); m.userData.pitch = pitch; m.userData.ribMaps = [mat.map, mat.normalMap]; return m; };
+const hoseTubes = [0, 1].map(() => ribTube({ base: "#2b2e2d", groove: "#0e0f0f", stripe: "#c9a227" }, 0.062, 0.035)); // 4" product hoses, yellow lay-line
 const hoseEnds = [cyl(0.095, 0.2, M(0xb9bfbc, { metalness: 0.6, roughness: 0.4 }), null, bottomOnly), cyl(0.095, 0.2, M(0xb9bfbc, { metalness: 0.6, roughness: 0.4 }), null, bottomOnly)];
+// The coupler is turned by −k·90° about x (stowed: axis vertical, face down; connected: axis level, face toward the
+// truck). Its local +y is the hose tail, and the last stretch of hose leaves along that same axis.
+const hoseAxis = (k) => { const a = (Math.PI / 2) * k; return V(0, Math.cos(a), -Math.sin(a)); };
 let flowCurve = null;
 const ARM_END = V(0, 0, 0);
 let armKey = "";
+/* bottom hoses are moved one at a time by hand: held = the hose in the driver's right hand, k[i] = a hose already
+   set down at its other end while the pair as a whole (T.arm) has not switched yet */
+const hoseHold = { held: null, k: [null, null] };
 function updateArm() {
   const k = ease(T.arm.k);
-  if (armKey === mode + k) return; armKey = mode + k;
+  const key = mode + k + hoseHold.k.join() + (hoseHold.held === null ? "" : keyOf(rightPalm()));
+  if (armKey === key) return; armKey = key;
   if (mode === "top") {
     const md = MODES.top, e = md.armA.clone().lerp(md.armB, k);
     ARM_END.copy(e);
@@ -1144,30 +1524,38 @@ function updateArm() {
     lever.position.copy(e).add(V(0.14, 0.12, 0.02));
   } else {
     MODES.bottom.hoses.forEach((h, i) => {
-      const e = h.a.clone().lerp(h.b, k);
-      const c = new THREE.CatmullRomCurve3([h.start, V(h.start.x, Math.max(e.y + 1.4, 2.4), h.start.z + 0.04), e.clone().add(V(0, 0.4, -0.32 * k - 0.02)), e]);
-      setTube(hoseTubes[i], c, 40, keyOf(e));
+      const ki = hoseHold.k[i] ?? k;
+      const e = hoseHold.held === i ? rightPalm() : h.a.clone().lerp(h.b, ki);
+      // hangs from the overhead swivel, bellies out under its own weight, then runs straight into the coupler along its axis
+      const top = V(h.start.x, Math.max(e.y + 1.4, 2.4), h.start.z + 0.04), ax = hoseAxis(ki);
+      const entry = e.clone().addScaledVector(ax, 0.32), tail = e.clone().addScaledVector(ax, 0.16);
+      const belly = top.clone().lerp(entry, 0.55).add(V(0, -0.18 - 0.12 * ki, -0.1 - 0.12 * ki));
+      const c = new THREE.CatmullRomCurve3([h.start, top, belly, entry, tail, e], false, "centripetal");
+      setTube(hoseTubes[i], c, 72, keyOf(e));
       hoseEnds[i].position.copy(e);
-      hoseEnds[i].rotation.set(Math.PI / 2 * k, 0, 0);
+      hoseEnds[i].rotation.set(-Math.PI / 2 * ki, 0, 0); // local +y (hose tail) follows hoseAxis(k): up when stowed, toward the island when connected
       if (i === 0) { flowCurve = c; ARM_END.copy(e); }
     });
   }
 }
 // vapor recovery hose (bottom)
-const vaporTube = liveTube(ribMat("#d8c79a", "#a8966a"), 0.085, 12, bottomOnly);
+const vaporTube = ribTube({ base: "#5b6a5f", groove: "#1d241f", wire: "#9ea5a0", stripe: "#e0e3df", rough: 0.5 }, 0.056, 0.03); // 3" vapour hose: grey-green, white lay-line, set apart from the product hoses
 const vaporEnd = cyl(0.1, 0.16, M(0xb9bfbc, { metalness: 0.6, roughness: 0.4 }), null, bottomOnly);
 function updateVapor() {
   const e = posOf(T.vapor), s = V(3.95, 0.3, -3.55); if (vaporTube.userData.key === keyOf(e)) return;
-  vaporEnd.position.copy(e); vaporEnd.rotation.set(Math.PI / 2 * ease(T.vapor.k), 0, 0);
-  setTube(vaporTube, new THREE.CatmullRomCurve3([s, V(3.95, 1.6, -3.45), V(3.72, 2.07, -3.1), e.clone().add(V(0, 0.4, -0.12)), e]), 40, keyOf(e));
+  vaporEnd.position.copy(e); vaporEnd.rotation.set(-Math.PI / 2 * ease(T.vapor.k), 0, 0);
+  const ax = hoseAxis(ease(T.vapor.k));
+  setTube(vaporTube, new THREE.CatmullRomCurve3([s, V(3.95, 1.6, -3.45), V(3.72, 2.07, -3.1), e.clone().addScaledVector(ax, 0.3), e.clone().addScaledVector(ax, 0.14), e], false, "centripetal"), 72, keyOf(e));
 }
 const flow = [];
 for (let i = 0; i < 12; i++) { const p = mesh(new THREE.SphereGeometry(0.035, 10, 8), M(0x8ce0b4, { emissive: 0x3fb07f, emissiveIntensity: 0.9 })); p.visible = false; flow.push(p); }
 
 // ---------- band line: outlet -> 2-wire coil -> breakaway connector -> band ----------
-const band = mesh(new THREE.TorusGeometry(0.068, 0.024, 10, 28), M(0x0a7a52, { roughness: 0.4, emissive: 0x0a7a52, emissiveIntensity: 0.25 }));
+/* flat wrist strap, axis = +y (the hand bone's axis): inner radius 41 mm over the worker's wrist (measured 36-39 mm), 6 mm thick, 24 mm wide */
+const BAND_R = 0.041, BAND_T = 0.006, BAND_W = 0.012;
+const band = mesh(new THREE.LatheGeometry([V(BAND_R, -BAND_W), V(BAND_R + BAND_T, -BAND_W), V(BAND_R + BAND_T, BAND_W), V(BAND_R, BAND_W), V(BAND_R, -BAND_W)].map((p) => new THREE.Vector2(p.x, p.y)), 32), M(0x0a7a52, { roughness: 0.4, emissive: 0x0a7a52, emissiveIntensity: 0.25, side: THREE.DoubleSide }));
 band.add(new THREE.Mesh(new THREE.SphereGeometry(0.1, 8, 6), new THREE.MeshBasicMaterial({ visible: false }))); // invisible pick target: the crosshair would slip through the ring
-const bypassBar = box(0.03, 0.16, 0.09, mat.steel, V(0.08, 0, 0), band); bypassBar.rotation.x = Math.PI / 2;
+const bypassBar = box(0.03, 0.09, 0.16, mat.steel, V(BAND_R + BAND_T + 0.012, 0, 0), band);
 const lineA = liveTube(mat.bandCable, 0.011, 6), lineB = liveTube(mat.bandCable, 0.011, 6);
 const line = { coil: null, key: "" };
 const connA = cyl(0.04, 0.1, M(0x222222), null, scene, 16);
@@ -1183,8 +1571,8 @@ function orientAlong(obj, curve, t) {
 const worn = () => state.band !== "off";
 function updateBand(force = false) {
   const md = MODES[mode], cut = state.band === "cut";
-  if (worn()) { if (band.parent !== wristL) { wristL.add(band); band.position.set(0, 0, 0); band.rotation.set(Math.PI / 2, 0, 0); } }
-  else if (band.parent !== scene) { scene.add(band); band.rotation.set(0, 0, 0); }
+  if (worn()) { if (band.parent !== wristL) { wristL.add(band); band.position.set(0, -0.015, 0); band.rotation.set(0, 0, 0); } }
+  else if (band.parent !== scene) { scene.add(band); band.rotation.set(Math.PI / 2, 0, 0); }
   if (!worn()) band.position.copy(md.hook).add(V(0, -0.06, 0));
   bypassBar.visible = state.band === "short";
   const end = worn() ? wristL.getWorldPosition(V(0, 0, 0)).add(V(0, 0.03, 0)) : md.hook.clone();
@@ -1340,7 +1728,7 @@ ui.fault.addEventListener("change", () => {
 const queue = [];
 let act = null, gait = 0, manualMoving = false;
 const busy = () => !!act || queue.length > 0;
-const face = (target) => ({ face: target });
+const face = (target, yaw) => ({ face: target, yaw });
 const walk = (to, speed = 1.5, keep = false) => ({ walk: to, speed, keep }); // about a normal walking pace
 const wait = (dur, fn) => ({ wait: dur, fn });
 const now_ = (fn) => ({ now: fn });
@@ -1352,8 +1740,12 @@ function stepAction(dt) {
     act = queue.shift(); act.t = 0;
     if (act.dyn) { queue.unshift(...act.dyn()); act = null; if (!busy()) { state.running = -1; render(); } return; }
     if (act.now) { act.now(); act = null; if (!busy()) state.running = -1; render(); return; }
-    if (act.face) { act.from = driver.rotation.y; let d = angleTo(act.face) - act.from; d = Math.atan2(Math.sin(d), Math.cos(d)); act.to = act.from + d; look.target = act.face.clone(); }
+    if (act.face) { act.from = driver.rotation.y; let d = (act.yaw ?? angleTo(act.face)) - act.from; d = Math.atan2(Math.sin(d), Math.cos(d)); act.to = act.from + d; look.target = act.face.clone(); }
     if (act.walk) look.target = null;
+    if (act.motion) {
+      state.reach = !act.left && (act.up ? "up" : true);
+      state.reachL = !!act.left || act.motion === "bend_place";
+    }
   }
   const speedUp = 1; // the driver's movements are the lesson: they play at normal speed even with "reduce motion" (only camera sway and cuts change)
   act.t += dt * speedUp;
@@ -1367,6 +1759,8 @@ function stepAction(dt) {
     const k = Math.min(1, act.t / 0.4), e = k * k * (3 - 2 * k);
     driver.rotation.y = act.from + (act.to - act.from) * e;
     if (k >= 1) act = null;
+  } else if (act.motion) {
+    act.t = Math.min(act.t, act.contact ?? act.duration);
   } else if (act.wait !== undefined) {
     if (act.t >= act.wait) { const fn = act.fn; act = null; fn?.(); render(); }
   }
@@ -1383,7 +1777,128 @@ function ik2(root, mid, target, L1, L2, bend, k) {
   root.rotation.x += (th + bend * a - root.rotation.x) * k; root.rotation.z += (ph - root.rotation.z) * k;
   mid.rotation.x += (-bend * b - mid.rotation.x) * k;
 }
-const RUNGS = [1.3, 1.6, 1.9, 2.2, 2.5, 2.8, 3.1, 3.4], LADDER_X = 6.23, LADDER_Z = -0.45;
+const worldQ = (o) => o.getWorldQuaternion(new THREE.Quaternion());
+function setWorldQ(o, q) {
+  o.quaternion.copy(worldQ(o.parent).invert().multiply(q));
+}
+// The posed joints give the actual limb lengths and bend plane.
+// keepWorld: how much the end bone keeps its world rotation (1 for feet: soles stay level; 0 for hands: the hand
+// follows the forearm, otherwise the wrist and forearm twist as the arm moves). The offset (palm/fingertip) is carried
+// in the end bone's frame, and two passes let it settle after the hand has turned with the arm.
+function contactIK(upper, lower, end, target, weight, offset = V(0, 0, 0), keepWorld = 1) {
+  const base = [upper, lower, end].map((o) => o.quaternion.clone());
+  const endQ = worldQ(end);
+  const offLocal = offset.clone().applyQuaternion(endQ.clone().invert());
+  const turn = (from, to) => new THREE.Quaternion().setFromUnitVectors(from.clone().normalize(), to.clone().normalize());
+  for (let pass = 0; pass < 2; pass++) {
+    const shoulder = upper.getWorldPosition(V(0, 0, 0));
+    const elbow = lower.getWorldPosition(V(0, 0, 0));
+    const wrist = end.getWorldPosition(V(0, 0, 0));
+    const upperDir = elbow.clone().sub(shoulder), lowerDir = wrist.clone().sub(elbow);
+    const l1 = upperDir.length(), l2 = lowerDir.length();
+    const axis = target.clone().sub(offLocal.clone().applyQuaternion(worldQ(end))).sub(shoulder);
+    const d = THREE.MathUtils.clamp(axis.length(), Math.abs(l1 - l2) + 1e-5, l1 + l2);
+    const line = wrist.clone().sub(shoulder).normalize();
+    if (axis.lengthSq() < 1e-10) axis.copy(line);
+    axis.normalize();
+    const pole = upperDir.clone().addScaledVector(line, -upperDir.dot(line));
+    if (pole.lengthSq() < 1e-8) {
+      pole.copy(DOWN).applyQuaternion(worldQ(rig));
+      pole.addScaledVector(line, -pole.dot(line));
+      if (pole.lengthSq() < 1e-8) pole.set(1, 0, 0).addScaledVector(line, -line.x);
+    }
+    pole.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(line, axis)).normalize();
+    const along = (l1 * l1 - l2 * l2 + d * d) / (2 * d);
+    const newUpper = axis.clone().multiplyScalar(along).addScaledVector(pole, Math.sqrt(Math.max(0, l1 * l1 - along * along)));
+    const newLower = axis.multiplyScalar(d).sub(newUpper);
+    // Upper arm: swing to the new direction, then roll about it so the elbow hinge (normal of the shoulder-elbow-wrist
+    // plane) carries over; the forearm then only folds about that hinge and never rolls on its own.
+    const swingQ = turn(upperDir, newUpper);
+    const nOld = upperDir.clone().cross(lowerDir).applyQuaternion(swingQ), nNew = newUpper.clone().cross(newLower);
+    const u = newUpper.clone().normalize();
+    nOld.addScaledVector(u, -nOld.dot(u)); nNew.addScaledVector(u, -nNew.dot(u));
+    const upperQ = nOld.lengthSq() > 1e-8 && nNew.lengthSq() > 1e-8 ? turn(nOld, nNew).multiply(swingQ) : swingQ;
+    setWorldQ(upper, worldQ(upper).premultiply(upperQ));
+    setWorldQ(lower, worldQ(lower).premultiply(turn(lowerDir.applyQuaternion(upperQ), newLower)));
+    if (keepWorld > 0) setWorldQ(end, worldQ(end).slerp(endQ, keepWorld));
+    end.updateMatrixWorld(true);
+  }
+  [upper, lower, end].forEach((o, i) => o.quaternion.copy(base[i].slerp(o.quaternion, weight)));
+}
+const HAND_IK = {
+  press_chest: [0.27, 0.53, 0.97, 1.2], touch_rod: [0.27, 0.6, 1.1, 1.4],
+  turn_valve: [0.33, 0.67, 1.73, 2.13], reach_up: [0.27, 0.67, 1.13, 1.47],
+  pull_down: [0.27, 0.67, 1.93, 2.2], push_up: [0.4, 0.67, 1.93, 2.13],
+  bend_place: [0.6, 0.73, 1.27, 1.6],
+  band_on: [8 / 30, 16 / 30, 20 / 30, 24 / 30], band_off: [25 / 30, 34 / 30, 36 / 30, 1.6],
+};
+function indexTip(hand) {
+  // The worker exports three index bones. Extend the last phalanx to its tip.
+  return hand.index.localToWorld(V(0, hand.index.position.length() * 0.85, 0));
+}
+// Where the visible right hand is (palm centre): the hand-built rig is hidden once the worker loads and its longer
+// arm puts its tip several centimetres away from the worker's hand.
+function rightPalm() {
+  const w = workerHands?.R;
+  if (!w) return arms.R.tip.getWorldPosition(V(0, 0, 0));
+  const wrist = w.hand.getWorldPosition(V(0, 0, 0));
+  return wrist.add(w.middle.getWorldPosition(V(0, 0, 0)).sub(wrist).setLength(0.09));
+}
+function handContact(side, target, weight, point = false) {
+  const w = workerHands?.[side];
+  if (w) {
+    const wrist = w.hand.getWorldPosition(V(0, 0, 0));
+    const offset = point ? indexTip(w).sub(wrist)
+      : w.middle.getWorldPosition(V(0, 0, 0)).sub(wrist).setLength(0.09);
+    contactIK(w.arm, w.forearm, w.hand, target, weight, offset, 0);
+  } else {
+    const a = arms[side];
+    const offset = V(0, point ? -0.12 : -0.09, 0).applyQuaternion(worldQ(a.hand));
+    contactIK(a.sh, a.el, a.hand, target, weight, offset);
+  }
+}
+function poseContacts(ladder, holdingLever) {
+  if (ladder) {
+    const phase = YB.acts[ladder].time * 30;
+    const up = ladder === "ladder_up";
+    /* stepping onto / off the ladder he is still up to 0.7 m from it: reach for rails and rungs only as he closes in */
+    const near = 1 - THREE.MathUtils.smoothstep(Math.abs(driver.position.x - LADDER_X), 0.4, 0.62);
+    if (near <= 0) return;
+    for (const side of ["R", "L"]) {
+      const start = side === "R" ? (up ? 0 : 45) : (up ? 30 : 15);
+      if (THREE.MathUtils.euclideanModulo(phase - start, 60) < 12) continue;
+      const y = YB.bones["h" + side].getWorldPosition(V(0, 0, 0)).y;
+      /* hands on the stiles themselves (measured on tanker.glb: 0.175 m either side of the ladder centre); the stiles end
+         at 3.78 m, so near the top the hands hold the stile tops instead of reaching into the air above */
+      handContact(side, V(LADDER_X, Math.min(y, LADDER_RAIL_TOP), LADDER_Z + (side === "L" ? LADDER_STILE : -LADDER_STILE)), near);
+    }
+    for (const [i, side] of ["R", "L"].entries()) {
+      const start = up ? (side === "R" ? 45 : 15) : (side === "R" ? 0 : 30);
+      if (THREE.MathUtils.euclideanModulo(phase - start, 60) < 12) continue;
+      const y = YB.bones["f" + side].getWorldPosition(V(0, 0, 0)).y;
+      const target = V(LADDER_X + 0.09, y, LADDER_Z + (side === "R" ? -0.10 : 0.10));
+      const [upper, lower, foot] = workerFeet?.[i] ?? [legs[i], knees[i], knees[i].children.find((o) => o.isGroup)];
+      contactIK(upper, lower, foot, target, near);
+    }
+    return;
+  }
+  const clip = act?.motion ?? (holdingLever && !act?.walk && !manualMoving ? "lever_pull" : null);
+  const window = HAND_IK[clip];
+  if (!window && clip !== "crouch_work" && clip !== "lever_pull") return;
+  const time = act?.reverse ? act.duration - act.t : act?.t ?? 0;
+  const weight = window
+    ? THREE.MathUtils.smoothstep(time, window[0], window[1]) * (1 - THREE.MathUtils.smoothstep(time, window[2], window[3]))
+    : clip === "crouch_work" ? 0.8 : 1;
+  if (!weight) return;
+  const target = act?.target?.() ?? (clip === "lever_pull" ? lever.getWorldPosition(V(0, 0, 0)) : look.target);
+  if (!target) return;
+  if (clip === "bend_place") {
+    for (const side of ["R", "L"]) {
+      handContact(side, target.clone().add(V(side === "R" ? -0.09 : 0.09, 0.06, 0).applyQuaternion(worldQ(driver))), weight);
+    }
+  } else handContact(act?.left ? "L" : "R", target, weight, clip === "press_chest");
+}
+const RUNGS = [1.3, 1.6, 1.9, 2.2, 2.5, 2.8, 3.1, 3.4], LADDER_X = 6.23, LADDER_Z = -0.45, LADDER_RAIL_TOP = 3.74, LADDER_STILE = 0.175;
 function poseDriver(dt) {
   const walking = !!((act && act.walk) || manualMoving);
   const climbing = walking && act && act.walk && Math.abs(act.walk.y - driver.position.y) > 0.05 && Math.abs(act.walk.y - driver.position.y) > Math.hypot(act.walk.x - driver.position.x, act.walk.z - driver.position.z) * 0.8;
@@ -1391,8 +1906,15 @@ function poseDriver(dt) {
   const k = Math.min(1, dt * 12), ka = Math.min(1, dt * 10), sw = walking ? Math.sin(gait) : 0, cw = walking ? Math.cos(gait) : 0;
   const ease = (o, key, v, kk = k) => (o.rotation[key] += (v - o.rotation[key]) * kk);
   const holdingLever = mode === "top" && state.loading && !state.paused && state.onTop;
+  const ladder = ladderClip(onLadder);
+  for (const arm of Object.values(arms)) arm.hand.quaternion.identity();
   if (onLadder) {
     let r = -Math.PI / 2 - driver.rotation.y; r = Math.atan2(Math.sin(r), Math.cos(r)); driver.rotation.y += r * k;
+  }
+  const ladderOffset = ladder === "ladder_up" ? 0.10 : ladder ? 0.06 : 0;
+  rig.position.x = ladderOffset * Math.cos(driver.rotation.y);
+  rig.position.z = ladderOffset * Math.sin(driver.rotation.y);
+  if (onLadder && !ladder) {
     // hands on rungs above the shoulders, feet on rungs (or the bumper) below, alternating with height
     const y = driver.position.y, ph = Math.floor(y / 0.3) % 2, shY = y + 1.39;
     const handRung = (off) => { const want = shY + off; for (const r of RUNGS) if (r >= want) return r; return 3.55; };
@@ -1406,7 +1928,7 @@ function poseDriver(dt) {
       const tgt = fy === null ? V(driver.position.x, 0, zz) : V(fy < 1 ? 6.42 : LADDER_X + 0.07, fy, zz);
       ik2(hip, knees[i], tgt, 0.44, 0.47, -1, k);
     });
-  } else {
+  } else if (!ladder) {
     if (climbing) {
       ease(legs[0], "x", -0.85 + sw * 0.45); ease(legs[1], "x", -0.85 - sw * 0.45);
       ease(knees[0], "x", 1.1 + sw * 0.35); ease(knees[1], "x", 1.1 - sw * 0.35);
@@ -1419,7 +1941,7 @@ function poseDriver(dt) {
     const reachTarget = look.target && !walking ? look.target : null;
     for (const sd of ["L", "R"]) {
       const A = arms[sd], reaching = sd === "R" ? state.reach : state.reachL;
-      if (reaching && reachTarget) { ik2(A.sh, A.el, reachTarget, 0.3, sd === "R" ? 0.36 : 0.3, 1, ka); continue; }
+      if (reaching && reachTarget && !YB.acts[act?.motion]) { ik2(A.sh, A.el, reachTarget, 0.3, sd === "R" ? 0.36 : 0.3, 1, ka); continue; }
       let S_, E_;
       if (sd === "R") {
         S_ = state.reach === "up" ? -2.4 : state.reach ? -1.05 : holdingLever ? -0.95 : -sw * 0.45 + 0.04;
@@ -1444,15 +1966,22 @@ function poseDriver(dt) {
   if (climbing) hx = -0.35;
   ease(headG, "y", hy, Math.min(1, dt * 6)); ease(headG, "x", hx, Math.min(1, dt * 6));
   torso.scale.y = 1 + (walking ? 0 : Math.sin(performance.now() / 700) * 0.008);
-  ybPose(dt, walking, onLadder, holdingLever);
+  ybPose(dt, walking, onLadder, ladder, holdingLever);
+  return { ladder, holdingLever };
 }
 
 // standing spots and the route up the rear ladder
 const S = {
   rod: V(-4.2, 0, -2.25), chock: V(2.6, 0, -2.05), plug: V(-0.62, 0, -2.05), lc: V(1.3, 0, -2.2), valves: V(-0.57, 0, -2.0),
-  rack: V(6.2, 0, -2.25), rear: V(6.75, 0, -2.25), ladderFoot: V(6.94, 0, -0.45), ladderMount: V(6.56, 0.93, -0.45), ladderTop: V(6.56, 3.0, -0.45), ladderExit: V(5.92, TOPY, -0.45),
+  rack: V(6.2, 0, -2.25), rear: V(6.75, 0, -2.25), ladderFoot: V(6.94, 0, -0.45), ladderMount: V(6.56, 0.93, -0.45), ladderTop: V(6.56, 3.0, -0.45),
+  ladderLip: V(6.52, TOPY, -0.45), /* standing on the top rung: the climb ends here, then he walks onto the deck */ ladderExit: V(5.92, TOPY, -0.45),
   deck: V(5.4, TOPY, 0), topStand: V(0.7, TOPY, 0.05), band: V(-0.3, 0, -2.25), couplers: V(1.05, 0, -2.0), vapor: V(2.35, 0, -2.0),
 };
+const DECK_BOUNDS = { minX: -1.35, maxX: 5.45, minZ: -0.22, maxZ: 0.22 };
+function onDeck(p) {
+  const { minX, maxX, minZ, maxZ } = DECK_BOUNDS;
+  return p.x > minX && p.x < maxX && p.z > minZ && p.z < maxZ;
+}
 // cables that lie across the lane once connected. The driver never steps over them:
 // the route goes round behind the cable's anchor on the island instead.
 function seg2(p, q, a, b) {
@@ -1460,46 +1989,197 @@ function seg2(p, q, a, b) {
   return d(p, q, a) * d(p, q, b) < 0 && d(a, b, p) * d(a, b, q) < 0;
 }
 function barriers() {
-  const out = [], ISL = 0.16;
-  const add = (name, a, b) => out.push({ name, a: V(a.x, 0, a.z - 0.3), b: V(b.x, 0, b.z + 0.15) });
-  if (T.plug.on) add("차량 접지선", G_OUT, T.plug.b, G_OUT.x);
+  const out = [];
+  const add = (work, name, a, b) => out.push({ work, name, a: V(a.x, 0, a.z - 0.3), b: V(b.x, 0, b.z + 0.15) });
+  if (T.plug.on) add("plug", "차량 접지선", G_OUT, T.plug.b);
   if (mode === "bottom") {
-    if (T.arm.on) MODES.bottom.hoses.forEach((h, i) => add(`출하 호스 ${"AB"[i]}`, h.a, h.b, h.a.x));
-    if (T.vapor.on) add("유증기 회수 호스", V(3.6, 0, -3.0), T.vapor.b, null);
+    if (T.arm.on) MODES.bottom.hoses.forEach((h, i) => add("arm", `출하 호스 ${"AB"[i]}`, h.a, h.b));
+    if (T.vapor.on) add("vapor", "유증기 회수 호스", V(3.6, 0, -3.0), T.vapor.b);
   }
   return out;
 }
 const go = walk;
 const nearFoot = () => driver.position.distanceTo(S.ladderFoot) < 0.3; // already standing at the ladder: no detour to the rear
-const climbSeq = () => [dyn(() => (nearFoot() ? [] : [go(S.rear), walk(S.ladderFoot)])), face(V(0, 0, -0.45)), walk(S.ladderMount, 0.6), walk(S.ladderTop, 0.75), walk(S.ladderExit, 0.5), walk(S.deck, 1.0), now_(() => { state.onTop = true; log("후면 사다리로 유조차 위에 오름"); })];
-const descendSeq = () => [walk(S.deck), walk(S.ladderExit, 0.8), face(V(-10, TOPY, -0.45)), walk(S.ladderTop, 0.5, true), walk(S.ladderMount, 0.75, true), walk(S.ladderFoot, 0.6, true), now_(() => { state.onTop = false; log("유조차에서 내려옴"); }),
-  dyn(() => (state.clipped ? at(S.ladderFoot, HOOK_REST, () => A.clip(false), { up: true }) : [])), walk(S.rear)]; // unhook right at the ladder foot, then step back
+/* already in the lane at the ladder (e.g. just hooked the lanyard there): step straight to the foot, no detour back to the rear */
+const nearLadderLane = () => driver.position.x > 6.4 && driver.position.y < 0.05 && driver.position.distanceTo(S.ladderFoot) < 1.2;
+const climbSeq = () => [dyn(() => (nearFoot() ? [] : nearLadderLane() ? [walk(S.ladderFoot)] : [go(S.rear), walk(S.ladderFoot)])), face(V(0, 0, -0.45)), walk(S.ladderMount, 0.6), walk(S.ladderTop, 0.75), walk(S.ladderLip, 0.6), walk(S.ladderExit, 0.6), walk(S.deck, 1.0), now_(() => { state.onTop = true; log("후면 사다리로 유조차 위에 오름"); })];
+const descendSeq = () => [walk(S.deck), walk(S.ladderExit, 0.8), face(V(-10, TOPY, -0.45)), walk(S.ladderLip, 0.5, true), walk(S.ladderTop, 0.5, true), walk(S.ladderMount, 0.75, true), walk(S.ladderFoot, 0.6, true), now_(() => { state.onTop = false; log("유조차에서 내려옴"); }),
+  dyn(() => (state.clipped ? at(S.ladderFoot, HOOK_REST, () => A.clip(false), { action: "clip", up: true, clip: WORK_CLIPS.hook }) : [])), walk(S.rear)]; // unhook right at the ladder foot, then step back
 const down = () => dyn(() => (state.onTop ? descendSeq() : []));
 const up = () => dyn(() => (state.onTop ? [] : [B.harness(true), B.clip(true), ...climbSeq()]));
-// go to a spot, turn, reach, then apply fn
-const at = (spot, look, fn, o = {}) => [go(spot), face(look), now_(() => { if (o.left) state.reachL = true; else state.reach = o.up ? "up" : true; }),
-  wait(o.dur || (look.y - spot.y < 0.7 ? 1.0 : 0.5), () => { state.reach = false; state.reachL = false; fn(); staticDischarge(look); })];
+const WORK_CLIPS = {
+  rod: ["touch_rod", 1.8, 0.75],
+  place: ["bend_place", 2.2, 1.17], pickup: ["bend_place", 2.2, 1.03, true],
+  button: ["press_chest", 1.6, 0.75], valve: ["turn_valve", 2.4, 1.47],
+  harnessOn: ["harness_on", 3, 2.8], harnessOff: ["harness_off", 2.5, 2.3],
+  hook: ["reach_up", 1.8, 0.9],
+  bandOn: ["band_on", 1.6, 1.35], bandOff: ["band_off", 1.6, 1.15],
+  pull: ["pull_down", 2.4, 1.85], push: ["push_up", 2.4, 1.75],
+};
+const WORK_OFFSETS = {
+  press_chest: [-0.10, 0.45], touch_rod: [-0.30, 0.40], turn_valve: [-0.30, 0.24],
+  reach_up: [-0.12, 0.25], bend_place: [0, 0.46], crouch: [0, 0.42],
+  lever_pull: [-0.12, 0.40], pull_down: [0, 0.32], push_up: [0, 0.32],
+  band_on: [0.10, 0.40], band_off: [0.10, 0.40],
+};
+function clipByHeight(h) {
+  return h < 0.70 ? "crouch" : h <= 1.45 ? WORK_CLIPS.valve : WORK_CLIPS.button;
+}
+function slideStanceOntoDeck(spot, stand) {
+  if (onDeck(stand) || !onDeck(spot)) return;
+  const { minX, maxX, minZ, maxZ } = DECK_BOUNDS;
+  const dx = stand.x - spot.x, dz = stand.z - spot.z;
+  const edgeX = dx > 0 ? maxX : minX, edgeZ = dz > 0 ? maxZ : minZ;
+  const edge = Math.min(dx ? (edgeX - spot.x) / dx : Infinity, dz ? (edgeZ - spot.z) / dz : Infinity);
+  // Stop just inside the first edge crossed on the line from the original stance.
+  const fraction = Math.max(0, edge - 1e-6 / Math.hypot(dx, dz));
+  stand.lerp(spot, 1 - fraction);
+}
+const stanceLogged = new Set();
+function workStance(spot, target, name, action) {
+  const offset = WORK_OFFSETS[name];
+  if (!offset) return { stand: spot };
+  const dx = target.x - spot.x, dz = target.z - spot.z;
+  const yaw = dx || dz ? Math.atan2(dx, dz) : driver.rotation.y;
+  const stand = V(offset[0], 0, offset[1]).applyAxisAngle(UP, yaw);
+  stand.set(target.x - stand.x, spot.y, target.z - stand.z);
+  if (state.onTop) slideStanceOntoDeck(spot, stand);
+  const distance = stand.distanceTo(spot);
+  let reason;
+  if (state.onTop && !onDeck(stand)) reason = "outside walkable deck";
+  else if (distance > 1.3) reason = `distance ${distance.toFixed(2)} m exceeds 1.3 m`;
+  else {
+    const blocked = barriers().find(({ work, a, b }) => {
+      if (work === action) return false;
+      const line = b.clone().sub(a);
+      const t = THREE.MathUtils.clamp(stand.clone().setY(0).sub(a).dot(line) / line.lengthSq(), 0, 1);
+      const closest = a.clone().addScaledVector(line, t);
+      return Math.hypot(stand.x - closest.x, stand.z - closest.z) < 1e-6 || seg2(spot, stand, a, b);
+    });
+    if (blocked) reason = `barrier: ${blocked.name}`;
+  }
+  if (!reason) return { stand, yaw };
+  if (!stanceLogged.has(action)) {
+    stanceLogged.add(action);
+    console.info("stance kept", action, reason);
+  }
+  return { stand: spot, yaw };
+}
+const lowerButton = V(1.47, 1.56, -2.97);
+const upperButton = () => readyBtn.localToWorld(V(0, -0.015, 0));
+const rodContact = (spot) => ROD_TOP.clone().addScaledVector(spot.clone().sub(ROD_TOP).setY(0).normalize(), 0.075);
+const chockContact = () => chock.getWorldPosition(V(0, 0, 0));
+const plugContact = () => plug.getWorldPosition(V(0, 0, 0));
+const vaporContact = () => vaporEnd.getWorldPosition(V(0, 0, 0));
+const armHandle = () => lever.getWorldPosition(V(0, 0, 0));
+const couplerHandle = () => hoseEnds[0].getWorldPosition(V(0, 0, 0));
+function workAt(target, fn, o) {
+  const apply = () => {
+    const contactTarget = o.target?.() ?? target;
+    fn();
+    staticDischarge(contactTarget, o.left ? "L" : "R", o.clip === WORK_CLIPS.button);
+  };
+  const phase = (motion, duration, contact, extras = {}) => ({ motion, duration, contact, left: o.left, up: o.up,
+    target: o.target, apply, fade: 0.2, ...extras });
+  if (o.clip === "crouch") return [
+    phase("crouch_down", 1),
+    phase("crouch_work", 1.2, 0.6, { loop: true, fade: 0 }),
+    phase("crouch_up", 1, null, { end: true, fade: 0.15 }),
+  ];
+  if (o.clip) {
+    const [motion, duration, time, reverse] = o.clip;
+    return [phase(motion, duration, time, { reverse, end: true })];
+  }
+  return [
+    now_(() => { state.reach = !o.left && (o.up ? "up" : true); state.reachL = !!o.left; }),
+    wait(o.dur ?? 0.5, () => { state.reach = state.reachL = false; apply(); }),
+  ];
+}
+function finishMotion() {
+  const motion = act;
+  if (!motion?.motion) return;
+  if (motion.contact != null && motion.t >= motion.contact) {
+    motion.contact = null;
+    motion.apply();
+    render();
+  }
+  if (act !== motion || motion.t < motion.duration) return;
+  if (motion.end) state.reach = state.reachL = false;
+  act = null;
+  if (!busy()) state.running = -1;
+  render();
+}
+function at(spot, target, fn, o = {}) {
+  return [dyn(() => {
+    const height = target.y - spot.y;
+    const clip = o.byHeight ? clipByHeight(height) : o.clip ?? (height < 0.70 ? "crouch" : undefined);
+    // Classify by the equipment height, then line up with the part the hand will contact.
+    const contact = o.target?.() ?? target;
+    const name = o.stance ?? (clip === "crouch" ? clip : clip?.[0]);
+    const { stand, yaw } = workStance(spot, contact, name, o.action);
+    return [...(driver.position.equals(stand) ? [] : [go(stand)]), face(contact, yaw),
+      ...workAt(contact, fn, { ...o, clip })];
+  })];
+}
+/* carry a movable part in the right hand: pick it up where it rests, walk, set it down at the other end.
+   The part's on/off state changes at its working end b (chock at the wheel, connector in the truck socket). */
+const CARRY = {
+  chock: { spot: () => S.chock, contact: chockContact, pick: { clip: WORK_CLIPS.pickup }, put: { clip: WORK_CLIPS.place } },
+  plug: { spot: () => S.plug, contact: plugContact, pick: { byHeight: true }, put: { byHeight: true } },
+  vapor: { spot: () => S.vapor, contact: vaporContact, pick: { byHeight: true }, put: { byHeight: true } },
+};
+/* the two product hoses (bottom), one at a time: take hose A by its coupler, carry it, couple it; then hose B.
+   Loading may only start once both are on (T.arm switches after the second); taking the first off ends it. */
+function hoseCarry(on) {
+  const H = MODES.bottom.hoses, seq = [];
+  for (const i of [0, 1]) {
+    const from = on ? H[i].a : H[i].b, to = on ? H[i].b : H[i].a;
+    seq.push(...at(S.couplers, from, () => {
+      if (!on && i === 0) { A.arm(false); T.arm.k = 0; hoseHold.k = [1, 1]; }
+      hoseHold.held = i;
+    }, { action: "arm", byHeight: true, target: () => hoseEnds[i].getWorldPosition(V(0, 0, 0)) }));
+    seq.push(...at(S.couplers, to, () => {
+      hoseHold.held = null; hoseHold.k[i] = on ? 1 : null;
+      if (on && i === 1) { A.arm(true); T.arm.k = 1; hoseHold.k = [null, null]; }
+      render();
+    }, { action: "arm", byHeight: true, target: () => to.clone() }));
+  }
+  return seq;
+}
+function carry(key, on, set) {
+  const t = T[key], c = CARRY[key], from = on ? "a" : "b", to = on ? "b" : "a";
+  return [
+    ...at(c.spot(), t[from], () => { t.held = true; if (from === "b") set(false); }, { action: key, ...c.pick, target: c.contact }),
+    ...at(c.spot(), t[to], () => { t.held = false; t.k = to === "b" ? 1 : 0; if (to === "b") set(true); render(); },
+      { action: key, ...c.put, target: () => t[to].clone() }),
+  ];
+}
 const B = { // one self-checking move per piece of work
-  rod: () => dyn(() => (state.rod ? [] : [down(), ...at(S.rod, ROD_TOP, A.rod)])),
-  chock: (on) => dyn(() => (T.chock.on === on ? [] : [down(), ...at(S.chock, on ? T.chock.b : T.chock.a, () => A.chock(on))])),
-  plug: (on) => dyn(() => (T.plug.on === on ? [] : [down(), ...at(S.plug, on ? T.plug.b : T.plug.a, () => A.plug(on)), wait(0.8)])), // let the coil settle before moving on
-  lc: () => dyn(() => [down(), ...at(S.lc, LC_POS, A.lc)]),
-  valves: (on) => dyn(() => (state.valves === on ? [] : [down(), ...at(S.valves, VALVE_POS, () => A.valves(on))])),
-  harness: (on) => dyn(() => (mode !== "top" || state.harnessOn === on ? [] : [down(), ...at(S.rack, RACK_POS, () => A.harness(on))])),
-  clip: (on) => dyn(() => (mode !== "top" || state.clipped === on ? [] : [down(), ...(nearFoot() ? [] : [go(S.rear)]), ...at(S.ladderFoot, HOOK_REST, () => A.clip(on), { up: true }), ...(on ? [] : [walk(S.rear)])])), // clipped on: stay at the ladder and climb
+  rod: () => dyn(() => (state.rod ? [] : [down(), ...at(S.rod, rodContact(S.rod), A.rod, { action: "rod", clip: WORK_CLIPS.rod })])),
+  chock: (on) => dyn(() => (T.chock.on === on ? [] : [down(), ...carry("chock", on, A.chock)])),
+  plug: (on) => dyn(() => (T.plug.on === on ? [] : [down(), ...carry("plug", on, A.plug), wait(0.8)])), /* let the coil settle before moving on */
+  lc: () => dyn(() => [down(), ...at(S.lc, lowerButton, A.lc, { action: "lc", clip: WORK_CLIPS.button })]),
+  valves: (on) => dyn(() => (state.valves === on ? [] : [down(), ...at(S.valves, valveHandle.position, () => A.valves(on),
+    { action: "valves", byHeight: true })])),
+  harness: (on) => dyn(() => (mode !== "top" || state.harnessOn === on ? [] : [down(), ...at(S.rack, RACK_POS, () => A.harness(on),
+    { clip: on ? WORK_CLIPS.harnessOn : WORK_CLIPS.harnessOff })])),
+  clip: (on) => dyn(() => (mode !== "top" || state.clipped === on ? [] : [down(), ...(nearFoot() ? [] : [go(S.rear)]),
+    ...at(S.ladderFoot, HOOK_REST, () => A.clip(on), { action: "clip", up: true, clip: WORK_CLIPS.hook }), ...(on ? [] : [walk(S.rear)])])),
   band: (on) => dyn(() => {
     if (worn() === on && (on ? state.band === "skin" : true)) return [];
-    const v = on ? "skin" : "off";
-    return mode === "top" ? [up(), ...at(S.topStand, MODES.top.hook, () => setBand(v), { left: true })] : [down(), ...at(S.band, MODES.bottom.hook, () => setBand(v), { left: true })];
+    return [mode === "top" ? up() : down(), ...at(mode === "top" ? S.topStand : S.band, MODES[mode].hook,
+      () => setBand(on ? "skin" : "off"), { action: "band", left: true, clip: on ? WORK_CLIPS.bandOn : WORK_CLIPS.bandOff })];
   }),
   arm: (on) => dyn(() => {
     if (T.arm.on === on) return [];
-    return mode === "top" ? [up(), ...at(S.topStand, MODES.top.armB, () => A.arm(on), { up: true, dur: 0.6 }), wait(0.7)] : [down(), ...at(S.couplers, V(1.05, 0.95, -1.3), () => A.arm(on)), wait(0.7)];
+    return mode === "top"
+      ? [up(), ...at(S.topStand, MODES.top.armB, () => A.arm(on), { action: "arm", up: true, clip: on ? WORK_CLIPS.pull : WORK_CLIPS.push, target: armHandle }), wait(0.7)]
+        : [down(), ...hoseCarry(on), wait(0.7)];
   }),
-  vapor: (on) => dyn(() => (T.vapor.on === on ? [] : [down(), ...at(S.vapor, T.vapor.b, () => A.vapor(on)), wait(0.5)])),
-  ready: () => dyn(() => (state.ready || state.loading || state.loaded ? [] : [up(), ...at(S.topStand, ULC_POS, A.ulc, { up: true })])),
-  lever: () => dyn(() => (state.loading || state.loaded || !state.ready ? [] : [...at(S.topStand, MODES.top.armB, A.lever)])),
-  stop: () => now_(() => stopLoad("출하 종료")),
+  vapor: (on) => dyn(() => (T.vapor.on === on ? [] : [down(), ...carry("vapor", on, A.vapor), wait(0.5)])),
+  ready: () => dyn(() => (state.ready || state.loading || state.loaded ? [] : [up(), ...at(S.topStand, upperButton(), A.ulc, { action: "ready", clip: WORK_CLIPS.button })])),
+  lever: () => dyn(() => (state.loading || state.loaded || !state.ready ? [] : at(S.topStand, armHandle(), A.lever, { action: "lever", stance: "lever_pull" }))),
+  stop: () => now_(() => stopLoad("?? ??")),
   home: () => dyn(() => [down(), go(HOME), face(V(10, 0, -2.25))]),
 };
 const pre = (cond) => state.loaded || cond;        // set-up steps stay ticked once loading is over
@@ -1737,7 +2417,8 @@ function resetScene(m) {
   document.querySelector(`input[name="mode"][value="${m}"]`).checked = true;
   Object.assign(state, FRESH);
   $("band-off").checked = true; ui.vehicle.checked = false; ui.fault.checked = false;
-  for (const t of Object.values(T)) { t.on = false; t.k = 0; }
+  for (const t of Object.values(T)) { t.on = false; t.k = 0; t.held = false; }
+  hoseHold.held = null; hoseHold.k = [null, null];
   driver.position.copy(HOME); driver.rotation.y = Math.PI / 2; fp.yaw = driver.rotation.y; look.target = null;
   topOnly.visible = m === "top"; bottomOnly.visible = m === "bottom"; tTop.visible = m === "top"; tBot.visible = m === "bottom";
   resetDrive();
@@ -1866,7 +2547,7 @@ function render() {
   lampSet(gLamp, vOK, 0x3fb07f);
   lampSet(ulcLamp, bOK, 0x3fb07f);
   valveHandle.rotation.z = state.valves ? Math.PI / 2 : 0;
-  harness.visible = state.harnessOn; rackHarness.visible = !state.harnessOn;
+  harness.visible = state.harnessOn; rackHarness.visible = !state.harnessOn; harnessParts.forEach((o) => (o.visible = state.harnessOn));
   flow.forEach((p) => (p.visible = state.loading && !state.paused));
   screensDirty = true;
 }
@@ -1876,7 +2557,7 @@ const keys = new Set();
 const promptEl = $("prompt"), tipEl = $("tip"), holdEl = $("hold");
 const POSTS = [[2.1, -3.55], [-0.7, -3.12], [1.3, -3.12], [6.2, -3.12], [-4.2, -3.1], [3.6, -3.15], [3.6, -3.6], [0.2, -3.55], [-5.0, -3.4], [4.6, -3.4]];
 function walkable(p, from) {
-  if (state.onTop) return p.x > -1.35 && p.x < 5.45 && p.z > -0.22 && p.z < 0.22;
+  if (state.onTop) return onDeck(p);
   if (p.x < -9.5 || p.x > 8.5 || p.z < -3.65 || p.z > 1.65) return false; // the next bay's island starts beyond the far side
   if (p.x > -4.45 && p.x < 6.5 && p.z > -1.6 && p.z < 1.6) return false; // tanker
   if (p.z < -2.85 && POSTS.some(([x, z]) => Math.hypot(p.x - x, p.z - z) < 0.3)) return false; // island equipment
@@ -1939,27 +2620,26 @@ const sfx = (() => {
   };
 })();
 function doAct(target, fn, o = {}) {
-  queue.push(face(target), now_(() => { if (o.left) state.reachL = true; else state.reach = o.up ? "up" : true; }),
-    wait(target.y - driver.position.y < 0.7 ? 0.9 : 0.35, () => { state.reach = false; state.reachL = false; fn(); sfx.click(); staticDischarge(target); }));
+  queue.push(...at(driver.position.clone(), target, () => { fn(); sfx.click(); }, { dur: 0.35, ...o }));
   render();
 }
 const ITEMS = [
-  { id: "rod", meshes: () => [rodPole, rodBall], pos: () => ROD_TOP, avail: () => ({ label: "방전봉 터치 (정전기 해소)", run: () => doAct(ROD_TOP, A.rod) }) },
+  { id: "rod", meshes: () => [rodPole, rodBall], pos: () => ROD_TOP, avail: () => ({ label: "방전봉 터치 (정전기 해소)", run: () => doAct(rodContact(driver.position), A.rod, { action: "rod", clip: WORK_CLIPS.rod }) }) },
   { id: "chock", meshes: () => [chock], pos: () => chock.position, avail: () => (state.loading ? { label: "출하 중: 고임목을 뺄 수 없습니다", blocked: true }
-    : { label: T.chock.on ? "고임목 원위치" : "고임목 설치", run: () => doAct(chock.position.clone(), () => A.chock(!T.chock.on)) }) },
-  { id: "plug", info: "plug", meshes: () => [plug, socket], pos: () => plug.position, avail: () => ({ label: T.plug.on ? "차량 접지 커넥터 분리" : "차량 접지 커넥터 연결", run: () => doAct(plug.position.clone(), () => A.plug(!T.plug.on)) }) },
+    : { label: T.chock.on ? "고임목 원위치" : "고임목 설치", run: () => { sfx.click(); queue.push(B.chock(!T.chock.on)); render(); } }) },
+  { id: "plug", info: "plug", meshes: () => [plug, socket], pos: () => plug.position, avail: () => ({ label: T.plug.on ? "차량 접지 커넥터 분리" : "차량 접지 커넥터 연결", run: () => { sfx.click(); queue.push(B.plug(!T.plug.on)); render(); } }) },
   { id: "lc", info: "lc", meshes: () => [lcBox], pos: () => LC_POS, avail: () => {
     const label = mode === "top" ? (state.lc ? null : "하부 LC: 출하 과정 시작")
       : state.loading ? "LC: 출하 정지" : state.loaded ? null : state.lc ? "LC: 물량 적재 시작" : "LC: 회차선택";
-    return label ? { label, run: () => doAct(LC_POS, A.lc) } : { label: mode === "top" ? "하부 LC: 출하 과정 진행 중" : "LC: 출하 완료", blocked: true };
+    return label ? { label, run: () => doAct(lowerButton, A.lc, { action: "lc", clip: WORK_CLIPS.button }) } : { label: mode === "top" ? "하부 LC: 출하 과정 진행 중" : "LC: 출하 완료", blocked: true };
   } },
-  { id: "valves", meshes: () => valves.children, pos: () => VALVE_POS, avail: () => mode === "top" && { label: state.valves ? "배수 · 격실 밸브 열기" : "배수 · 격실 밸브 차단", run: () => doAct(VALVE_POS, () => A.valves(!state.valves)) } },
-  { id: "rack", info: "life", meshes: () => rackHarness.children, pos: () => RACK_POS, avail: () => mode === "top" && !state.harnessOn && { label: "안전벨트(하네스) 착용", run: () => doAct(RACK_POS, () => A.harness(true)) } },
-  { id: "harness", info: "life", meshes: () => harness.children, pos: () => RACK_POS, avail: () => state.harnessOn && !state.onTop && (state.clipped ? { label: "안전고리를 먼저 푸세요", blocked: true } : { label: "안전벨트 벗어 걸기", run: () => doAct(RACK_POS, () => A.harness(false)) }) },
+  { id: "valves", meshes: () => valves.children, pos: () => VALVE_POS, avail: () => mode === "top" && { label: state.valves ? "배수 · 격실 밸브 열기" : "배수 · 격실 밸브 차단", run: () => doAct(valveHandle.position, () => A.valves(!state.valves), { action: "valves", byHeight: true }) } },
+  { id: "rack", info: "life", meshes: () => rackHarness.children, pos: () => RACK_POS, avail: () => mode === "top" && !state.harnessOn && { label: "안전벨트(하네스) 착용", run: () => doAct(RACK_POS, () => A.harness(true), { clip: WORK_CLIPS.harnessOn }) } },
+  { id: "harness", info: "life", meshes: () => harness.children, pos: () => RACK_POS, avail: () => state.harnessOn && !state.onTop && (state.clipped ? { label: "안전고리를 먼저 푸세요", blocked: true } : { label: "안전벨트 벗어 걸기", run: () => doAct(RACK_POS, () => A.harness(false), { clip: WORK_CLIPS.harnessOff }) }) },
   { id: "hook", info: "life", meshes: () => [lifeHook, lanyard], pos: () => HOOK_REST, avail: () => {
     if (mode !== "top" || state.onTop) return null;
     if (!state.harnessOn) return { label: "안전벨트를 먼저 착용하세요", blocked: true };
-    return { label: state.clipped ? "안전고리 해제" : "안전고리를 당겨 체결", run: () => doAct(HOOK_REST, () => A.clip(!state.clipped), { up: true }) };
+    return { label: state.clipped ? "안전고리 해제" : "안전고리를 당겨 체결", run: () => doAct(HOOK_REST, () => A.clip(!state.clipped), { action: "clip", up: true, clip: WORK_CLIPS.hook }) };
   } },
   { id: "ladder", meshes: () => ladderMeshes, pos: () => (state.onTop ? S.deck : V(6.22, 1.0, -0.45)), avail: () => {
     if (mode !== "top") return { label: "하부 출하: 유조차 위에 오르지 않습니다", blocked: true };
@@ -1969,33 +2649,37 @@ const ITEMS = [
   } },
   { id: "band", info: "band", meshes: () => [band, lineB], pos: () => MODES[mode].hook, avail: () => {
     if (mode === "top" && !state.onTop) return worn() ? null : { label: "접지 밴드: 유조차 위 상부 LC에서 착용", blocked: true };
-    return worn() ? { label: "접지 밴드 풀어 걸어두기", run: () => doAct(MODES[mode].hook, () => setBand("off"), { left: true }) }
-      : { label: "접지 밴드 착용 (맨살)", run: () => doAct(MODES[mode].hook, () => setBand("skin"), { left: true }) };
+    return worn() ? { label: "접지 밴드 풀어 걸어두기", run: () => doAct(MODES[mode].hook, () => setBand("off"), { action: "band", left: true, clip: WORK_CLIPS.bandOff }) }
+      : { label: "접지 밴드 착용 (맨살)", run: () => doAct(MODES[mode].hook, () => setBand("skin"), { action: "band", left: true, clip: WORK_CLIPS.bandOn }) };
   } },
-  { id: "connector", info: "cable", meshes: () => [connA, connB, ringA, ringB], pos: () => connA.position, avail: () => state.band === "cut" && { label: "분리형 커넥터 다시 연결", run: () => doAct(connA.position.clone(), () => { setBand("skin"); log("커넥터 재연결"); }) } },
+  { id: "connector", info: "cable", meshes: () => [connA, connB, ringA, ringB], pos: () => connA.position, avail: () => state.band === "cut" && { label: "분리형 커넥터 다시 연결", run: () => doAct(connA.position.clone(), () => { setBand("skin"); log("커넥터 재연결"); }, { action: "connector" }) } },
   { id: "ulc", info: "ulc", meshes: () => [ulcBox, readyBtn], pos: () => ULC_POS, avail: () => {
     if (mode !== "top") return null;
     if (!state.onTop) return { label: "상부 LC: 유조차 위에서 조작", blocked: true };
     if (state.loaded) return { label: "상부 LC: 출하 완료", blocked: true };
     if (state.ready && !state.loading) return { label: "출하 준비 완료: 핸드레버를 당기세요", blocked: true };
-    return { label: state.loading ? "상부 LC: 출하 정지" : "상부 LC: 출하 준비", run: () => doAct(ULC_POS, A.ulc, { up: true }) };
+    return { label: state.loading ? "상부 LC: 출하 정지" : "상부 LC: 출하 준비", run: () => doAct(upperButton(), A.ulc, { action: "ready", clip: WORK_CLIPS.button }) };
   } },
   { id: "arm", info: "arm", meshes: () => (mode === "top" ? [armIn, armOut, dropPipe] : [...hoseTubes, ...hoseEnds]), pos: () => (mode === "top" ? MODES.top.armB : V(1.05, 0.95, -1.42)), avail: () => {
     if (mode === "top" && !state.onTop) return { label: "로딩암: 유조차 위에서 조작", blocked: true };
     if (state.loading) return { label: "출하 중: 먼저 출하를 끝내세요", blocked: true };
     const label = mode === "top" ? (T.arm.on ? "로딩암 복귀" : "로딩암을 해치에 삽입") : (T.arm.on ? "커플러 해체" : "커플러 장착");
-    return { label, run: () => doAct(mode === "top" ? MODES.top.armB : V(1.05, 0.95, -1.3), () => A.arm(!T.arm.on), { up: mode === "top" }) };
+    return { label, run: () => (mode === "top" ? doAct(MODES.top.armB, () => A.arm(!T.arm.on),
+      { action: "arm", up: true, clip: T.arm.on ? WORK_CLIPS.push : WORK_CLIPS.pull, target: armHandle })
+      : (sfx.click(), queue.push(B.arm(!T.arm.on)), render())) };
   } },
   { id: "lever", info: "arm", meshes: () => [lever], pos: () => lever.position, avail: () => {
     if (mode !== "top" || !state.onTop || !T.arm.on || state.loaded) return null;
-    return { label: state.loading ? (state.paused ? "핸드레버 당기기 (출하 재개)" : "핸드레버 놓기 (유량 정지)") : "핸드레버 당겨 출하", run: () => doAct(MODES.top.armB, A.lever) };
+    return { label: state.loading ? (state.paused ? "핸드레버 당기기 (출하 재개)" : "핸드레버 놓기 (유량 정지)") : "핸드레버 당겨 출하",
+      run: () => doAct(armHandle(), A.lever, { action: "lever", stance: state.loading && !state.paused ? undefined : "lever_pull" }) };
   } },
   { id: "vapor", meshes: () => [vaporTube, vaporEnd, vaporPort], pos: () => vaporEnd.position, avail: () => mode === "bottom" && (state.loading ? { label: "출하 중: 먼저 출하를 끝내세요", blocked: true }
-    : { label: T.vapor.on ? "유증기 회수 호스 해체" : "유증기 회수 호스 체결", run: () => doAct(vaporEnd.position.clone(), () => A.vapor(!T.vapor.on)) }) },
+    : { label: T.vapor.on ? "유증기 회수 호스 해체" : "유증기 회수 호스 체결", run: () => { sfx.click(); queue.push(B.vapor(!T.vapor.on)); render(); } }) },
 ];
 const extMeshes = [], extNear = () => extMeshes.map((g) => g.userData.p).sort((a, b) => a.distanceTo(driver.position) - b.distanceTo(driver.position))[0];
 function fightFire() {
   if (!fx.fire.on || fx.spray || fx.fighting) return;
+  if (act?.motion) state.reach = state.reachL = false;
   queue.length = 0; act = null; setAuto(false); scen.on = false; setCap(""); fx.fighting = true;
   log("화재 진압 우선: 가장 가까운 소화기로 이동", "w");
   queue.push(...(state.onTop ? descendSeq() : driver.position.y > 0.05 ? [walk(S.ladderFoot, 0.6, true), walk(S.rear)] : []), dyn(() => [walk(V(extNear().x, 0, -2.55), 2.4)]), now_(() => log("전용 소화기 확보")),
@@ -2036,9 +2720,10 @@ let hovered = null, downAt = null, dragging = false;
 function glow(it, on) {
   if (!it) return;
   for (const m of it.meshes()) m.traverse?.((o) => {
-    const mt = o.material; if (!mt || !mt.emissive || mt === mat.alert || Object.values(mat).includes(mt)) return;
+    const mt = faded.get(o) || o.material; if (!mt?.emissive || mt === mat.alert || Object.values(mat).includes(mt)) return;
     if (on) { o.userData.e = o.userData.e ?? mt.emissive.getHex(); o.userData.ei = o.userData.ei ?? mt.emissiveIntensity; mt.emissive.set(0x3fb07f); mt.emissiveIntensity = 0.7; }
     else if (o.userData.e !== undefined) { mt.emissive.setHex(o.userData.e); mt.emissiveIntensity = o.userData.ei; }
+    if (mt !== o.material) { o.material.emissive.copy(mt.emissive); o.material.emissiveIntensity = mt.emissiveIntensity; }
   });
 }
 const locked = () => document.pointerLockElement === canvas;
@@ -2282,7 +2967,7 @@ function updateFx(dt) {
     fireLight.intensity = 5 + Math.sin(fx.clock * 23) * 1.2 + Math.random() * 1.5;
   }
   if (fx.spray) {
-    const sp = fx.spray, hand = arms.R.tip.getWorldPosition(V(0, 0, 0)), s = fx.fire.src;
+    const sp = fx.spray, hand = rightPalm(), s = fx.fire.src;
     const aim = V(s.x, (mode === "top" ? s.y : 0.06) + 0.3, mode === "top" ? s.z : s.z - 0.3), dir = aim.sub(hand);
     const n = emitN("powder", 220, dt);
     for (let k = 0; k < n; k++) powderPool.spawn(hand, dir.clone().multiplyScalar(rnd(1.6, 2.2)).add(V(rnd(-0.4, 0.4), rnd(-0.3, 0.4), rnd(-0.4, 0.4))), rnd(0.6, 1.1));
@@ -2362,13 +3047,15 @@ function updateFx(dt) {
 }
 
 // a charged, ungrounded driver touching metal in fuel vapour gets a spark that lights it
-function staticDischarge(at) {
+function staticDischarge(at, side = "R", point = false) {
   const e = mJ(body.kv);
   if (!at || grounded() || e <= MIE_MJ || fx.fire.on || scen.on) return;
   let near = fx.vap.on && fx.vap.src.distanceTo(at) < 1.5;
   for (let i = 0; i < vapPool.n && !near; i++) if (vapPool.alive(i)) { const j = i * 3; near = Math.hypot(vapPool.pos[j] - at.x, vapPool.pos[j + 1] - at.y, vapPool.pos[j + 2] - at.z) < 1.2; }
   if (!near) return;
-  sparkAt(arms.R.tip.getWorldPosition(V(0, 0, 0)), at); body.kv = 0;
+  const hand = workerHands?.[side];
+  const start = hand && point ? indexTip(hand) : (hand?.hand ?? arms[side].tip).getWorldPosition(V(0, 0, 0));
+  sparkAt(start, at); body.kv = 0;
   log("정전기 방전 → 유증기 점화 (접지 밴드 없음)", "w");
   setTimeout(() => { ignite(at, mode === "top"); focusFire(at); toast("화재 진압 우선: E를 누르면 소화기로 소화합니다"); banner("fire", "화재 발생", "몸에 쌓인 정전기가 방전되며 유증기에 불이 붙음"); log("화재 발생: 유증기를 따라 불길 확산", "w"); render(); }, 150);
 }
@@ -2434,7 +3121,7 @@ function startScenario(kind) {
 }
 function discharge() {
   state.reach = false;
-  const sp = scenSpots(), hand = arms.R.tip.getWorldPosition(V(0, 0, 0)), kv = body.kv, e = mJ(kv);
+  const sp = scenSpots(), hand = rightPalm(), kv = body.kv, e = mJ(kv);
   if (e > MIE_MJ) {
     sparkAt(hand, sp.spark);
     log("정전기 방전 → 유증기 점화", "w");
@@ -2464,25 +3151,41 @@ const FIRE_NOTE = {
 
 // ---------- see-through occluders and band pegs ----------
 // anything between the camera and the driver turns see-through so the work stays visible
+let roofSkin;
 const fadeRay = new THREE.Raycaster(), faded = new Map(); let fadeTick = 0, fadeList = null; // static list of meshes that can block the view
+/* speed: the see-through test is a triangle-level ray cast over the whole scene. Run it about 6 times a second and only
+   when the camera or the driver has moved; keep each faded copy of a material so fading in and out compiles nothing new. */
+const fadeCopy = new WeakMap(), fadeLast = { cam: V(1e9, 0, 0), drv: V(1e9, 0, 0), view: "" };
 function updateFade() {
-  if (++fadeTick % 3) return;
+  if (++fadeTick % 10) return;
+  if (fadeList && camera.position.distanceToSquared(fadeLast.cam) < 1e-4 && driver.position.distanceToSquared(fadeLast.drv) < 1e-4 && fadeLast.view === currentView) return;
+  fadeLast.cam.copy(camera.position); fadeLast.drv.copy(driver.position); fadeLast.view = currentView;
+  const aboveRoof = camera.position.y > 7.15 || currentView === "all";
+  if (roofSkin) roofSkin.visible = !aboveRoof;
+  else for (const panel of fallbackCutaway) panel.visible = !aboveRoof;
   const keep = new Set();
   if (currentView !== "fp") {
     const tgt = driver.position.clone().add(V(0, 1.1, 0)), dir = tgt.clone().sub(camera.position), dist = dir.length();
     fadeRay.set(camera.position, dir.normalize()); fadeRay.far = Math.max(0, dist - 0.35);
-    if (!fadeList) { fadeList = []; scene.traverse((o) => { let q = o; while (q && q !== driver) q = q.parent; if (o.isMesh && o !== ground && !q) fadeList.push(o); }); }
+    if (!fadeList) { fadeList = []; scene.traverse((o) => { let q = o; while (q && q !== driver) q = q.parent; if (o.isMesh && o.material.visible !== false && o !== ground && !q) fadeList.push(o); }); }
     for (const h of fadeRay.intersectObjects(fadeList, false)) {
-      const o = h.object; if (!shown(o)) continue;
+      const o = h.object; if (!shown(o) || (aboveRoof && o.userData.roofFrame)) continue;
       keep.add(o);
-      if (!faded.has(o)) { const orig = o.material, m = orig.clone(); m.transparent = true; m.opacity = 0.2; m.depthWrite = false; faded.set(o, orig); o.material = m; }
+      if (!faded.has(o)) {
+        const orig = o.material;
+        let m = fadeCopy.get(orig);
+        if (!m || m.userData.from !== orig.version) { /* re-copy if the original changed since (late texture, colour) */
+          m?.dispose(); m = orig.clone(); m.transparent = true; m.opacity = 0.2; m.depthWrite = false; m.userData.from = orig.version; fadeCopy.set(orig, m);
+        }
+        faded.set(o, orig); o.material = m;
+      }
     }
   }
-  for (const [o, orig] of faded) if (!keep.has(o)) { o.material.dispose(); o.material = orig; faded.delete(o); }
+  for (const [o, orig] of faded) if (!keep.has(o)) { o.material = orig; faded.delete(o); }
 }
 { const b = MODES.bottom.hook, t = MODES.top.hook;   // pegs the band hangs on when not worn
   const pb = cyl(0.012, 0.09, mat.steel, V(b.x, b.y + 0.005, b.z + 0.03), scene, 8); pb.rotation.x = Math.PI / 2;
-  const pt = cyl(0.012, 0.09, mat.steel, V(t.x, t.y + 0.005, t.z - 0.03), topOnly, 8); pt.rotation.x = Math.PI / 2; }
+  const pt = cyl(0.012, 0.09, mat.steel, V(t.x, t.y + 0.005, t.z - 0.03), topOnly, 8); pt.rotation.x = Math.PI / 2; islandCode.push(pb); upperCode.push(pt); }
 
 // ---------- details: placards, curb stripes, extinguishers, bollards ----------
 const plac = canvasTex(256, 330);
@@ -2514,10 +3217,65 @@ for (const [x, z] of EXT) {
   cyl(0.05, 0.08, M(0x222222), V(x, 0.68, z), g, 12);
   box(0.12, 0.03, 0.03, M(0x222222), V(x + 0.04, 0.73, z), g);
 }
+const bollardFrom = scene.children.length;
 for (const x of [-7.4, 8.3]) {
   cyl(0.08, 0.5, M(0xf2c230), V(x, 0.25, -2.7), scene, 16);
   cyl(0.081, 0.12, M(0x1f2522), V(x, 0.35, -2.7), scene, 16);
 }
+
+yardCode.push(...scene.children.slice(bollardFrom));
+const detailLoader = new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath("https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/libs/draco/gltf/"));
+detailLoader.load("tex/canopy.glb", ({ scene: model }) => {
+  softenAO(model); // LOOK:
+  for (const [name, originals] of [["canopy", canopyCode], ["yard", yardCode], ["hills", []]]) {
+    const part = model.getObjectByName(name);
+    if (!part) continue;
+    part.traverse((o) => { if (o.isMesh) { o.receiveShadow = name !== "hills"; o.castShadow = name === "canopy"; if (name === "canopy") o.userData.roofFrame = true; } });
+    scene.add(part); freeze(part);
+    originals.forEach(retire);
+  }
+  const skin = model.getObjectByName("roof_skin");
+  if (skin) {
+    // Floor bake provides broad roof shade. The shadow map resolves the individual framing members.
+    skin.traverse(m => { if (m.isMesh) { m.castShadow = false; m.receiveShadow = true; } });
+    roofSkin = skin; scene.add(skin); freeze(skin);
+  }
+  const storage = model.getObjectByName("storage_tank");
+  if (storage) {
+    storage.updateMatrixWorld(true);
+    const tanks = [[-121,-48,1.04],[-145,-31,1.1],[-118,-71,.96],[110,43,1.06],[133,58,1.15],[114,69,.94]];
+    storage.traverse(m => {
+      if (!m.isMesh) return;
+      const bank = new THREE.InstancedMesh(m.geometry, instMat(m.material), tanks.length);
+      tanks.forEach(([x,z,size],i) => {
+        const transform = new THREE.Matrix4().makeScale(size,size,size).setPosition(x,0,z);
+        bank.setMatrixAt(i, transform.multiply(m.matrixWorld));
+      });
+      bank.computeBoundingSphere(); bank.raycast = () => {}; scene.add(bank); freeze(bank);
+    });
+  }
+  const bottle = model.getObjectByName("fire_bottle");
+  if (bottle) for (const g of extMeshes) {
+    const copy = bottle.clone();
+    copy.position.set(g.userData.p.x, 0, g.userData.p.z);
+    prepareEquipment(copy, true);
+    g.children.forEach((m) => (m.visible = false));
+    g.add(copy);
+  }
+  const lite = model.getObjectByName("neighbour");
+  if (lite) {
+    lite.updateMatrixWorld(true);
+    lite.traverse((m) => {
+      if (!m.isMesh) return;
+      const copies = new THREE.InstancedMesh(m.geometry, instMat(m.material), KS.length), offset = new THREE.Matrix4();
+      KS.forEach((k, i) => copies.setMatrixAt(i, offset.makeTranslation(0, 0, BAY*k).multiply(m.matrixWorld)));
+      copies.receiveShadow = true; copies.computeBoundingSphere(); scene.add(copies); freeze(copies);
+    });
+    neighbourCode.forEach(retire);
+  }
+  glow(hovered, true); glow(aimed, true);
+  fadeList = null;
+}, undefined, (e) => console.warn("tex/canopy.glb:", e));
 
 // ---------- driving the tanker in and out ----------
 // everything bolted to the truck rides on one group that pivots on the rear axle (bicycle model)
@@ -2534,10 +3292,62 @@ const tTop = new THREE.Group(), tBot = new THREE.Group(); truckRoot.add(tTop, tB
     }
   for (const [o, dest] of moves) dest.attach(o);
 }
+// Hover tint is per hotspot. GLTFLoader shares material objects across meshes by default.
+function prepareEquipment(part, interactive) {
+  part.traverse((m) => {
+    if (!m.isMesh) return;
+    m.castShadow = m.receiveShadow = true;
+    if (interactive) m.material = m.material.clone();
+  });
+}
+// Keep the original moving meshes as transforms and ray targets. An invisible
+// material hides only the old surface, so its GLB children inherit motion and mode.
+detailLoader.load("tex/equipment.glb", ({ scene: model }) => {
+  softenAO(model); // LOOK:
+  const keep = new Set([...originalControls, estop, bypass, gLamp, readyBtn, ulcLamp, anchor, lifeHook, lanyard, rodPole, rodBall, lcBox, ulcBox]);
+  const pickTargets = new Set([...valves.children, ...rackHarness.children]);
+  function install(name, parent, originals, truckCoordinates = false) {
+    const part = model.getObjectByName(name);
+    if (!part) return;
+    prepareEquipment(part, parent === valves || parent === rackHarness);
+    if (truckCoordinates) part.position.sub(PARK);
+    parent.add(part);
+    for (const m of originals) {
+      if (keep.has(m)) continue;
+      if (pickTargets.has(m)) hideSurface(m);
+      else m.visible = false;
+    }
+  }
+  install("island_gear", scene, islandCode);
+  install("upper_gear", topOnly, upperCode);
+  install("bottom_gear", bottomOnly, bottomCode);
+  install("truck_box", truckRoot, [truckBoxCode], true);
+  install("truck_ports", tBot, portCode, true);
+  install("truck_valves", valves, valves.children.filter((m) => m !== valveHandle));
+  install("rack_belt", rackHarness, [...rackHarness.children]);
+  const moving = [
+    ["touch_rod", rodPole], ["lower_lc", lcBox], ["upper_lc", ulcBox], ["vapour_port", vaporPort],
+    ["earth_socket", socket], ["bypass_clamp", bypassBar], ["wheel_chock", chock], ["valve_handle", valveHandle], ["trolley", anchor], ["life_hook", lifeHook],
+    ["arm_inner", armIn], ["arm_outer", armOut], ["riser_swivel", armJ[0]], ["elbow_swivel", armJ[1]],
+    ["end_swivel", armJ[2]], ["counterweight", armCW], ["drop_pipe", dropPipe], ["arm_lever", lever],
+    ["earth_plug", plug], ["hose_coupling", hoseEnds[0]], ["hose_coupling", hoseEnds[1]],
+    ["vapour_coupling", vaporEnd], ["breakaway_a", connA], ["breakaway_b", connB]
+  ];
+  for (const [name, pivot] of moving) {
+    const source = model.getObjectByName(name);
+    if (!source) continue;
+    const part = source.clone();
+    prepareEquipment(part, true);
+    pivot.add(part); hideSurface(pivot);
+  }
+  if (model.getObjectByName("touch_rod")) hideSurface(rodBall);
+  glow(hovered, true); glow(aimed, true);
+  fadeList = null;
+}, undefined, (e) => console.warn("tex/equipment.glb:", e));
 scene.add(sun.target);
 const rotY = (x, z, a) => V(x * Math.cos(a) + z * Math.sin(a), 0, -x * Math.sin(a) + z * Math.cos(a));
 const atTruck = (x, y, z) => drive.P.clone().add(rotY(x, z, drive.yaw)).setY(y);
-const ISLANDS = [[-7.85, 8.75, -4.85, -2.95], ...ENV_ISLANDS];
+const ISLANDS = [[-7.85, 8.75, -4.85, -2.95], ...ENV_ISLANDS, [PARK.x + TRUCK_X[0], PARK.x + TRUCK_X[1], BAY*2 - TRUCK_Z, BAY*2 + TRUCK_Z]];
 const POLES = [...ENV_POLES, [-7.4, -2.7], [8.3, -2.7], [12.5, -2.5]];
 function truckHits() {
   const inT = (x, z, r = 0) => { const d = rotY(x - drive.P.x, z - drive.P.z, -drive.yaw); return d.x > TRUCK_X[0] - r && d.x < TRUCK_X[1] + r && Math.abs(d.z) < TRUCK_Z + r; };
@@ -2550,7 +3360,7 @@ function truckHits() {
   return cs.some((c) => Math.abs(c.x) > 150 || c.z < -40 || c.z > 40);
 }
 function placeTruck() { truckRoot.position.copy(drive.P); truckRoot.rotation.y = drive.yaw; }
-function resetSun() { sun.target.position.set(0, 0, 0); sun.position.set(-6, 15, -10); }
+function resetSun() { sun.target.position.set(0, 0, 0); sun.position.copy(sunOffset); }
 function updateDrive(dt) {
   if (!drive.on) return;
   const k = (a, b) => keys.has(a) || keys.has(b);
@@ -2571,7 +3381,7 @@ function updateDrive(dt) {
   placeTruck();
   for (const w of wheels) { w.g.rotation.z -= (drive.v / 0.52) * dt; if (w.front) w.g.rotation.y = -drive.steer; }
   driver.position.copy(atTruck(-7.8, 1.2, 0.5)); body.last.copy(driver.position);   // the hidden driver sits in the cab
-  const c = atTruck(-3.2, 0, 0); sun.target.position.copy(c); sun.position.copy(c).add(V(-6, 15, -10));
+  const c = atTruck(-3.2, 0, 0); sun.target.position.copy(c); sun.position.copy(c).add(sunOffset);
 }
 function chaseCam(a) { controls.target.lerp(atTruck(-3.5, 2.0, 0), a); camera.position.lerp(atTruck(10, 5.4, 0), a); }
 function cabCam() { camera.position.copy(atTruck(-8.6, 2.45, 0.45)); camera.rotation.set(-0.06, drive.yaw + Math.PI / 2, 0, "YXZ"); }
@@ -2660,19 +3470,18 @@ $("vsplit").addEventListener("dblclick", () => { delete lay.pw; applyLayout(); t
 $("hsplit").addEventListener("dblclick", () => { delete lay.dh; applyLayout(); try { localStorage.setItem("sim-layout", JSON.stringify(lay)); } catch {} });
 addEventListener("resize", applyLayout); applyLayout();
 let ZS = 1;
-// one quality only: ambient occlusion and sharp shadows always on (phones keep a smaller shadow map)
+// Coarse-pointer devices skip screen-space AO. Use ?ao=0 on integrated GPUs.
 const hq = true;
 const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(stage.clientWidth || 1, stage.clientHeight || 1, { type: THREE.HalfFloatType, samples: LOWEND ? 2 : 4 })); // multisampled: smooth edges even with post-processing
 composer.addPass(new RenderPass(scene, camera));
-if (!LOWEND) composer.addPass(new GTAOPass(scene, camera, stage.clientWidth, stage.clientHeight, undefined, { radius: 0.6, distanceExponent: 1.5, thickness: 1, scale: 1.5, samples: 16 }, { lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 8, rings: 2, samples: 16 }));
+if (!LOWEND && new URLSearchParams(location.search).get("ao") !== "0") composer.addPass(new GTAOPass(scene, camera, stage.clientWidth, stage.clientHeight, undefined, { radius: 0.6, distanceExponent: 1.5, thickness: 1, scale: 1.5, samples: 16 }, { lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 8, rings: 2, samples: 16 }));
 if (!LOWEND) composer.addPass(new UnrealBloomPass(new THREE.Vector2((stage.clientWidth || 2) / 2, (stage.clientHeight || 2) / 2), 0.3, 0.5, 0.92)); // glow on lamps, alarms and flames only (high threshold); phones skip it
 composer.addPass(new OutputPass());
 composer.addPass(new ShaderPass({ // colour finish: a little more saturation and contrast, a soft vignette
-  uniforms: { tDiffuse: { value: null }, sat: { value: 1.08 }, con: { value: 1.04 }, vig: { value: 0.22 } },
+  uniforms: { tDiffuse: { value: null }, sat: { value: 1.08 }, con: { value: 1.06 }, vig: { value: 0.22 }, wb: { value: new THREE.Vector3(1.03, 1.0, 0.96) } }, // LOOK: slight warm white balance against the cool overcast
   vertexShader: "varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }",
-  fragmentShader: "uniform sampler2D tDiffuse; uniform float sat, con, vig; varying vec2 vUv; void main(){ vec4 c = texture2D(tDiffuse, vUv); float l = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722)); c.rgb = mix(vec3(l), c.rgb, sat); c.rgb = (c.rgb - 0.5) * con + 0.5; vec2 d = vUv - 0.5; c.rgb *= 1.0 - vig * dot(d, d) * 1.6; gl_FragColor = c; }",
+  fragmentShader: "uniform sampler2D tDiffuse; uniform float sat, con, vig; uniform vec3 wb; varying vec2 vUv; void main(){ vec4 c = texture2D(tDiffuse, vUv); c.rgb *= wb;float l = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722)); c.rgb = mix(vec3(l), c.rgb, sat); c.rgb = (c.rgb - 0.5) * con + 0.5; vec2 d = vUv - 0.5; c.rgb *= 1.0 - vig * dot(d, d) * 1.6; gl_FragColor = c; }",
 }));
-sun.shadow.mapSize.set(LOWEND ? 1024 : 4096, LOWEND ? 1024 : 4096); // quality tier: phones get a lighter shadow map sun.shadow.map?.dispose(); sun.shadow.map = null;
 let lastWH = ""; // resizing a canvas wipes it, so only resize when the size really changed
 function resize() { const w = stage.clientWidth, h = stage.clientHeight; if (lastWH === w + "x" + h) return; lastWH = w + "x" + h; composer?.setSize(w, h);
   ZS = Math.max(1, Math.min(2, Math.min(w / 1000, h / 600))); rootS.setProperty("--zs", ZS.toFixed(3)); renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); }
@@ -2688,6 +3497,7 @@ const tmp = new THREE.Vector3();
 let last = performance.now(), flowT = 0, shownQ = -1;
 const appEl = document.getElementById("app"); // the login / home / admin screens cover the whole 3D view
 const covered = () => !!appEl && !appEl.hidden && getComputedStyle(appEl).display !== "none";
+let shadowTick = 0;
 function frame(nowMs) {
   if (covered()) { last = nowMs; requestAnimationFrame(frame); return; } // nothing to see: no simulation, no drawing (saves phone battery)
   if (LOWEND && currentView === "free" && !tween && !fx.fire.on && !scen.on && !drive.on) goView("follow"); // a fire or demo close-up is over: back behind the driver
@@ -2697,11 +3507,18 @@ function frame(nowMs) {
   autoTick(dt);
   updateDrive(dt);
   moveDriver(dt);
-  poseDriver(dt);
-  for (const t of Object.values(T)) { const to = t.on ? 1 : 0; t.k = Math.max(0, Math.min(1, t.k + Math.sign(to - t.k) * dt / 0.7)); }
+  const { ladder, holdingLever } = poseDriver(dt);
+  for (const t of Object.values(T)) { if (t.held) continue; const to = t.on ? 1 : 0; t.k = Math.max(0, Math.min(1, t.k + Math.sign(to - t.k) * dt / 0.7)); }
   chock.position.copy(posOf(T.chock));
   driver.updateMatrixWorld(true);
   updatePlug(); updateArm(); if (mode === "bottom") updateVapor();
+  updateWorkerBones?.();
+  poseContacts(ladder, holdingLever);
+  if (T.chock.held) chock.position.copy(posOf(T.chock)); /* follow this frame's hand, not last frame's */
+  if (T.plug.held) updatePlug();
+  if (hoseHold.held !== null) updateArm();
+  if (T.vapor.held) updateVapor();
+  finishMotion();
   updateBand(); updateLanyard(); checkBreakaway(); checkLever(); updatePrompt(); updateCharge(dt); updateFx(dt); updateAim();
   if (state.loading && !state.paused) {
     state.progress = Math.min(1, state.progress + dt / 16);
@@ -2735,6 +3552,9 @@ function frame(nowMs) {
   }
   if (state.alarm) lampSet(ulcLamp, Math.floor(nowMs / 400) % 2 === 0, 0xe0603a);
   updateFade();
+  /* speed: the shadow map (a second full draw of every caster) is redrawn every other frame: 30 times a second is plenty
+     for a walking driver, and it halves that pass */
+  renderer.shadowMap.autoUpdate = false; renderer.shadowMap.needsUpdate = (shadowTick = (shadowTick + 1) % 2) === 0;
   if (hq && composer && !fxLive) composer.render(); else renderer.render(scene, camera); // vapour and flames are drawn the plain way so they keep their colour
   if (currentView !== "fp" && !drive.on) {
     const w = stage.clientWidth, h = stage.clientHeight;

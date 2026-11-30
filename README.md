@@ -15,7 +15,8 @@
 | `app.css` | 화면 스타일 |
 | `tex/` | 하늘·콘크리트 등 텍스처 (Poly Haven, CC0), 기사 동작 `driver.glb` (Adobe Mixamo 뼈대·동작, Mixamo 이용 조건에 따라 사용), 유조차 `tanker.glb` (자체 제작, `blender/build_tanker.py`로 생성), 출하대 `bay.glb` (`build_bay.py`), 캐노피·주변 시설 `canopy.glb` (`build_canopy.py`), LC·접지함·로딩암 등 장비 `equipment.glb` (`build_equipment.py`, 공통 함수 `preview_model.py`. 글자·화면·상태등과 모양이 바뀌는 케이블·호스는 코드 그대로), 기사 `worker.glb` (`build_worker.py`: 블렌더 확장 MPFB로 만든 사람 몸에 MakeHuman 시스템 에셋(CC0)의 피부·눈·머리·작업복을 입히고, 조끼·안전대·헬멧·안전화는 자체 제작. 하나로 이어진 몸을 Mixamo 뼈대로 움직이고, 뼈대는 페이지의 관절을 따라감) |
 | `blender/` | 3D 모델을 만드는 블렌더 스크립트. 블렌더 5.3에서 `blender -b -P blender/build_tanker.py -- --export tex/tanker.glb`로 다시 만든다. 조명용 HDRI는 Poly Haven `overcast_industrial_courtyard`(CC0)를 `blender/assets/`에 받아 쓴다(git 제외). 기사(`build_worker.py`)는 블렌더 확장 MPFB와 MakeHuman 시스템 에셋 팩(`makehuman_system_assets_cc0.zip`, MPFB에 설치)이 필요하다 |
-| `preview/`, `preview2/`, `preview3/` | 배포 전 그래픽 미리보기(메인과 같은 구성의 사본). 로그인·교육·시험·문항·DB 연결은 메인과 같고, 조명·재질·3D 모델·호스와 기사 움직임 표현만 다르다. `preview3/`는 미리보기 2에 새 작업복(회색 투톤 점퍼·검정 바지·안전화, 로고 없음, `worker_workwear.py`)을 입힌 판으로, 앞으로 기사 동작 작업도 여기서 한다 |
+| `preview/`, `preview2/`, `preview3/` | 배포 전 그래픽 미리보기(메인과 같은 구성의 사본). 로그인·교육·시험·문항·DB 연결은 메인과 같고, 조명·재질·3D 모델·호스와 기사 움직임 표현만 다르다. `preview3/`는 미리보기 2에 새 작업복(회색 투톤 점퍼·검정 바지·안전화, 로고 없음, `worker_workwear.py`)을 입힌 판으로, 앞으로 기사 동작 작업도 여기서 한다. 2026-11-30에 미리보기 3(커밋된 판)을 메인에 반영했다 |
+| `preview4/` | 2026-11-30 교체 전의 옛 메인 보관본(비교·되돌리기용, 하늘 `sky_2k.jpg` 포함). 새 작업은 하지 않는다 |
 
 ### 그래픽 미리보기 2 (`preview2/`, 약 6.9MB)
 
