@@ -1,5 +1,6 @@
 """Build the MPFB operator in metres. Use -- --shots DIRECTORY and/or --export FILE.glb."""
 import argparse
+import heapq
 import importlib
 import math
 import os
@@ -15,6 +16,7 @@ import numpy as np
 from mathutils import Matrix, Quaternion, Vector
 from mathutils.bvhtree import BVHTree
 from mathutils.geometry import barycentric_transform
+from mathutils.kdtree import KDTree
 
 HERE = Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
@@ -875,6 +877,57 @@ def hiking_shoe(boot, ankle):
     bm.free()
 
 
+def report_shoulder_symmetry(mesh, positions, panels, right=None, left=None):
+    jacket_triangles = [tuple(tri.vertices) for tri in mesh.loop_triangles
+                        if panels[tri.polygon_index].value in (1, 2)]
+    jacket_ids = sorted({i for tri in jacket_triangles for i in tri})
+    shoulder = positions[jacket_ids]
+    shoulder = shoulder[(abs(shoulder[:, 0]) > .15) & (shoulder[:, 2] > 1.28)]
+
+    def pairs(source, target, direction):
+        tree = KDTree(len(target))
+        for i, point in enumerate(target):
+            tree.insert(point, i)
+        tree.balance()
+        matches = []
+        for x, y, z in source:
+            nearest, _, distance = tree.find((-x, y, z))
+            matches.append((1000 * distance, direction, (x, y, z), tuple(nearest)))
+        return matches
+
+    def coords(point):
+        return "(" + ", ".join(f"{value:.6f}" for value in point) + ")"
+
+    surface_pairs = []
+    surfaces = {}
+    for direction, sign in (("R->L", 1), ("L->R", -1)):
+        on_source = sign * shoulder[:, 0] > 0
+        matches = pairs(shoulder[on_source], shoulder[~on_source], direction)
+        distances = [match[0] for match in matches]
+        print(f"SURFACE mirror mm {direction} max {max(distances):.3f} "
+              f"p95 {np.percentile(distances, 95):.3f}", flush=True)
+        surface_pairs.extend(heapq.nlargest(5, matches))
+        triangles = [tri for tri in jacket_triangles if any(sign * positions[i, 0] < 0 for i in tri)]
+        surfaces[direction] = BVHTree.FromPolygons(positions.tolist(), triangles, all_triangles=True)
+    for distance, direction, source, target in heapq.nlargest(5, surface_pairs):
+        print(f"SURFACE mirror point {direction} {distance:.3f} mm "
+              f"{coords(source)} -> {coords(target)}", flush=True)
+
+    if right is None:
+        return
+    worst_pairs = []
+    for direction, source, target in (("R->L", right, left), ("L->R", left, right)):
+        worst = heapq.nlargest(5, pairs(source, target, direction))
+        print(f"BAND mirror worst mm {direction} {worst[0][0]:.3f}", flush=True)
+        worst_pairs.extend(worst)
+    for distance, direction, source, target in heapq.nlargest(5, worst_pairs):
+        print(f"BAND mirror point {direction} {distance:.3f} mm "
+              f"{coords(source)} -> {coords(target)}", flush=True)
+        x, y, z = source
+        gap = surfaces[direction].find_nearest((-x, y, z))[3]
+        print(f"SURFACE gap at band pair mm {1000 * gap:.3f}", flush=True)
+
+
 def build_worker():
     for mat in (*driver.M.values(), *gear.M.values()):
         mat.use_fake_user = True
@@ -990,7 +1043,10 @@ def build_worker():
         points+=(avg/count-points)*(.47*np.maximum(crown,waist))[:,None]
     mesh.vertices.foreach_set("co",points.astype("f").ravel())
     mesh.update()
-    paint(jacket)
+    from worker_workwear import garment_seams, unwrap
+    seams = garment_seams(mesh)
+    island_ids = unwrap(jacket)
+    paint(jacket, report_shoulder_symmetry, seams, island_ids)
     from worker_workwear import hem_rows, close_armholes, standing_drape
     hem_rows(jacket,anatomy)
     close_collar(jacket,rig)
@@ -1089,6 +1145,17 @@ def build_worker():
                 for node in mat.node_tree.nodes if node.type=="TEX_IMAGE" and node.image}:
         if img.users:
             print("TEXTURE",img.name,tuple(img.size))
+    baseline = os.environ.get("ROUND3H_BASELINE")
+    if baseline:
+        reference = np.load(baseline)
+        current = np.array([v.co[:] for v in jacket.data.vertices])
+        if reference.shape != current.shape:
+            raise ValueError("HEAD jacket vertex count differs")
+        # Mesh assembly can reorder vertices. Compare both position multisets in XYZ order.
+        current = current[np.lexsort(current.T[::-1])]
+        reference = reference[np.lexsort(reference.T[::-1])]
+        diff_mm = 1000 * np.linalg.norm(current - reference, axis=1).max()
+        print(f"GEOMETRY jacket max vertex diff vs HEAD-build mm {diff_mm:.8f}", flush=True)
     return rig, old, pieces
 
 
@@ -1534,6 +1601,11 @@ def cloth_checks(rig,jacket,anatomy,poses):
         else: check_pose(rig,name)
         graph=bpy.context.evaluated_depsgraph_get()
         points=np.array([v.co[:] for v in jacket.evaluated_get(graph).data.vertices])
+        jacket_tree = BVHTree.FromPolygons(points, fabric, all_triangles=True)
+        for support in (anatomy, bpy.data.objects["worker_body"]):
+            support_tree, _ = surface(support.evaluated_get(graph))
+            print("JACKET BODY triangle pairs", name, support.name,
+                  len(jacket_tree.overlap(support_tree)), flush=True)
         if name in poses:
             side=max((n for n in poses[name] if n.endswith("Arm") and "Fore" not in n),
                      key=lambda n:poses[name][n].z)
@@ -1728,6 +1800,7 @@ def export_worker(path, rig, pieces):
     import json
     data=path.read_bytes()
     manifest=json.loads(data[20:20+int.from_bytes(data[12:16],"little")])
+    print("MATERIAL ALPHA", {m["name"]: m.get("alphaMode","OPAQUE") for m in manifest["materials"]}, flush=True)
     print("MESH NODES", [n["name"] for n in manifest["nodes"] if "mesh" in n],flush=True)
     print("EXPORTED", path, len(data), flush=True)
     if path.stat().st_size > 2_000_000:
@@ -1752,6 +1825,14 @@ def render(out, rig, old, only=None, draft=False):
                   ("neck_three_quarter_on",(.74,0,1),(0,1.47,0),.29,(800,700)),
                   ("neck_side_on",(1,0,0),(0,1.47,0),.29,(800,700)),
                   ("neck_back_on",(0,0,-1),(0,1.47,0),.29,(800,700))])
+    shoulder = rig.matrix_world @ rig.data.bones[PREFIX+"RightArm"].head_local
+    shoulder_target = (shoulder.x, shoulder.z, -shoulder.y)
+    right_side = math.copysign(1, shoulder.x)
+    views.extend((f"shoulder_{name}_off", direction, shoulder_target, .35, (700,700))
+                 for name,direction in (("front",(0,0,1)), ("side",(right_side,0,0)),
+                                        ("back",(0,0,-1))))
+    views.append(("shoulder_side_left_off", (-right_side,0,0),
+                  (-shoulder.x,shoulder.z,-shoulder.y), .35, (700,700)))
     arm_poses=raised_arm_poses()
     pose_views={}
     for label in arm_poses:

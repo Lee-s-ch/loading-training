@@ -11,6 +11,9 @@ from mathutils.bvhtree import BVHTree
 from build_driver import gear
 
 
+SHOULDER_BAND_RADIUS = .00875
+
+
 def square_shoulders(*objects):
     def smooth(t):
         return t*t*(3-2*t)
@@ -609,18 +612,90 @@ def unwrap(suit):
     return island_ids
 
 
-def paint(suit):
+def paint(suit, report_shoulder_symmetry, seams, island_ids):
     mesh = suit.data
-    sleeve_faces, cuff_edges, collar_ids, waist_pattern = garment_seams(mesh)
-    island_ids = unwrap(suit)
+    sleeve_faces, cuff_edges, collar_ids, waist_pattern = seams
     mesh.calc_loop_triangles()
     positions = np.array([v.co[:] for v in mesh.vertices])
+    panels = mesh.attributes["cloth_panel"].data
+    def armhole_curves(sign):
+        edge_faces = {}
+        for face in mesh.polygons:
+            for edge in face.edge_keys:
+                i, j = edge
+                if (sign * positions[i, 0] > 0 and sign * positions[j, 0] > 0
+                        and positions[i, 2] > 1.20 and positions[j, 2] > 1.20):
+                    edge_faces.setdefault(edge, []).append(face.index in sleeve_faces)
+        neighbours = {}
+        for (i, j), sides in edge_faces.items():
+            if len(sides) == 2 and sides[0] != sides[1]:
+                neighbours.setdefault(i, []).append(j)
+                neighbours.setdefault(j, []).append(i)
+        ends = [i for i, adjacent in neighbours.items() if len(adjacent) == 1]
+        if not neighbours or len(ends) not in (0, 2) or any(
+            len(adjacent) > 2 for adjacent in neighbours.values()
+        ):
+            raise ValueError("Expected one unbranched upper armhole chain")
+        closed = not ends
+        start = min(ends or neighbours.keys())
+        chain = [start]
+        previous = None
+        while True:
+            following = next((j for j in sorted(neighbours[chain[-1]]) if j != previous), None)
+            if following is None or following == start:
+                break
+            previous = chain[-1]
+            chain.append(following)
+        if len(chain) != len(neighbours):
+            raise ValueError("Upper armhole has more than one chain")
+        seam_points = positions[chain + [start] if closed else chain]
+        arc = np.r_[0, np.cumsum(np.linalg.norm(np.diff(seam_points, axis=0), axis=1))]
+        steps = math.ceil(arc[-1] / .002)
+        stations = np.linspace(0, arc[-1], steps if closed else steps + 1, endpoint=not closed)
+        armhole = np.column_stack([np.interp(stations, arc, axis) for axis in seam_points.T])
+        def smooth_curve(values, passes):
+            for _ in range(passes):
+                if closed:
+                    values = np.mean([np.roll(values, i, axis=0) for i in range(-7, 8)], axis=0)
+                else:
+                    values = np.array([values[max(0, i-7):i+8].mean(axis=0)
+                                       for i in range(len(values))])
+            return values
+
+        def unit(vectors):
+            return vectors / np.linalg.norm(vectors, axis=1, keepdims=True)
+
+        armhole = smooth_curve(armhole, 6)
+        jacket_ids = sorted({i for face in mesh.polygons if panels[face.index].value in (1, 2)
+                             for i in face.vertices})
+        jacket_positions = positions[jacket_ids]
+        jacket_normals = np.array([mesh.vertices[i].normal[:] for i in jacket_ids])
+        normals = []
+        for point in armhole:
+            distance_sq = np.sum((jacket_positions - point)**2, axis=1)
+            nearby = distance_sq <= .015**2
+            normals.append(jacket_normals[nearby].mean(axis=0) if nearby.any()
+                           else jacket_normals[distance_sq.argmin()])
+        tangents = unit(np.roll(armhole, -1, axis=0) - np.roll(armhole, 1, axis=0)
+                        if closed else np.gradient(armhole, axis=0))
+        sleeve_side = unit(np.cross(tangents, normals))
+        sleeve_side[sign * sleeve_side[:, 0] < 0] *= -1
+        mid_curve = armhole + SHOULDER_BAND_RADIUS * unit(smooth_curve(sleeve_side, 4))
+        if closed:
+            armhole = np.vstack((armhole, armhole[0]))
+            mid_curve = np.vstack((mid_curve, mid_curve[0]))
+        return armhole, mid_curve
+
+    curves = {sign: armhole_curves(sign) for sign in (1, -1)}
+    mids = {sign: mid for sign, (_, mid) in curves.items()}
     size = 1024
     atlas = np.array([p.uv[:] for p in mesh.uv_layers.active.data])*size-.5
     samples = np.zeros((4,size,size,4),np.float32)
+    sample_area = np.zeros((4,size,size),np.float32)
     coverage = np.zeros((4,size,size),bool)
     owner = np.full((size,size),-1,np.int16)
     offsets = np.array([[-.25,-.25],[.25,-.25],[-.25,.25],[.25,.25]])
+    world_transform = np.array(suit.matrix_world.to_3x3())
     for tri in mesh.loop_triangles:
         loops = list(tri.loops)
         a,b,c = atlas[loops]
@@ -645,18 +720,48 @@ def paint(suit):
             raise ValueError("Paint samples from different UV islands share a texel")
         owner[iy,ix] = island
         basis = np.stack((1-s[pick]-t[pick],s[pick],t[pick]),axis=1)
-        samples[sample,iy,ix,:3] = basis @ positions[list(tri.vertices)]
-        samples[sample,iy,ix,3] = tri.polygon_index in sleeve_faces
+        triangle = positions[list(tri.vertices)]
+        samples[sample,iy,ix,:3] = basis @ triangle
+        samples[sample,iy,ix,3] = panels[tri.polygon_index].value
+        world_edges = (triangle[1:] - triangle[0]) @ world_transform.T
+        # UV coordinates are already in texel units, with four samples per texel.
+        sample_area[sample,iy,ix] = np.linalg.norm(np.cross(*world_edges)) / (4 * abs(det))
         coverage[sample,iy,ix] = True
 
     rgb = np.zeros((size,size,3),np.float32)
     regular_sleeve = np.ones((size,size),bool)
     any_sleeve = np.zeros((size,size),bool)
-    for field, inside in zip(samples, coverage):
-        colour, sleeve, regular = colour_field(field[inside], cuff_edges, waist_pattern)
+    blue_points = []
+    blue_areas = []
+    for field, inside, areas in zip(samples, coverage, sample_area):
+        covered = field[inside]
+        colour, sleeve, regular, blue = colour_field(
+            covered, cuff_edges, waist_pattern, mids)
         rgb[inside] += colour
         regular_sleeve[inside] &= regular
         any_sleeve[inside] |= sleeve
+        blue_points.append(covered[blue, :3])
+        blue_areas.append(areas[inside][blue])
+    points = np.concatenate(blue_points)
+    areas = np.concatenate(blue_areas)
+    right_mask, left_mask = points[:, 0] > 0, points[:, 0] < 0
+    right, left = points[right_mask], points[left_mask]
+    print(f"BAND texels R {len(right)} L {len(left)}", flush=True)
+    if not len(right) or not len(left):
+        raise ValueError("Expected blue samples on both shoulders")
+    ar, al = (areas[mask].sum(dtype=np.float64) for mask in (right_mask, left_mask))
+    print(f"BAND area R {ar:.8f} L {al:.8f} m² difference {200*abs(ar-al)/(ar+al):.3f} %", flush=True)
+    report_shoulder_symmetry(mesh, positions, panels, right, left)
+    for sign, label, blue_side in ((1, "R", right), (-1, "L", left)):
+        curve = curves[sign][0]
+        _, y, z = blue_side.T
+        clearance = (z - shoulder_seam(y)) / np.hypot(1, np.where(abs(y) < .045, 1/3, 0))
+        widths = 1000 * distance_to_curve(blue_side[clearance > .003], curve)
+        print(f"BAND side {label} width p0.5 / p50 / p99.5 mm", np.round(np.percentile(widths, [.5, 50, 99.5]), 3), flush=True)
+        active = curve[curve[:, 2] >= shoulder_seam(curve[:, 1])]
+        gaps = [np.linalg.norm(blue_side - point, axis=1).min() for point in active]
+        print(f"BAND side {label} seam gap mm {1000*np.percentile(gaps, 95):.3f}", flush=True)
+        print(f"BAND ends z front/back {label} {z[y < 0].min():.6f} {z[y > 0].min():.6f}", flush=True)
     count = coverage.sum(axis=0)
     inside = count > 0
     rgb[inside] /= count[inside,None]
@@ -697,10 +802,30 @@ def paint(suit):
     bm.free()
 
 
-def colour_field(field, cuff_edges, waist_pattern):
-    x,y,z,sleeve = field.T
+def shoulder_seam(y):
+    return np.interp(y, (-.045, .045), (1.360, 1.330))
+
+
+def distance_to_curve(points, curve):
+    segments = np.diff(curve, axis=0)
+    length_sq = np.einsum("ij,ij->i", segments, segments)
+    distances = np.empty(len(points))
+    for start in range(0, len(points), 4096):
+        rows = slice(start, start+4096)
+        delta = points[rows, None, :] - curve[:-1]
+        fraction = np.einsum("ijk,jk->ij", delta, segments) / length_sq
+        np.clip(fraction, 0, 1, out=fraction)
+        delta -= fraction[..., None] * segments
+        distance_sq = np.einsum("ijk,ijk->ij", delta, delta)
+        distances[rows] = np.sqrt(distance_sq.min(axis=1))
+    return distances
+
+
+def colour_field(field, cuff_edges, waist_pattern, mids):
+    x,y,z,panel = field.T
     a = abs(x)
-    sleeve = sleeve.astype(bool)
+    sleeve = panel == 2
+    jacket = (panel == 1) | (panel == 2)
     hem = .969 + .003*np.cos(2*np.arctan2(x,-y))
     pants = (z<hem)&~sleeve
     front = y<-.025
@@ -712,8 +837,13 @@ def colour_field(field, cuff_edges, waist_pattern):
     cap = 1.408 + .45*(a-.20)
     sleeve_yoke = 1.352+.015*(1-np.minimum(a/.20,1)**2)+.006*(y>0)
     sleeve_cap = sleeve & (z>sleeve_yoke) & (z>cap)
-    seam = np.interp(y, (-.045, .045), (1.360, 1.330))
+    seam = shoulder_seam(y)
     ink((~sleeve & (z>seam)) | sleeve_cap,[60,64,69])
+    distance = np.full(len(z), np.inf)
+    for sign, mid in mids.items():
+        cand = jacket & (z > seam) & (sign*x > (sign*mid[:, 0]).min() - SHOULDER_BAND_RADIUS)
+        distance[cand] = distance_to_curve(field[cand, :3], mid)
+    blue = jacket & (z > seam) & (distance < SHOULDER_BAND_RADIUS)
     ink((y>0)&~sleeve&(abs(z-1.330)<.0015),[182,185,185])
     band = (z>=hem)&(z<hem+.040)&~sleeve
     ink(band&(abs(z-hem-.036)<.0015),[86,89,92])
@@ -744,7 +874,8 @@ def colour_field(field, cuff_edges, waist_pattern):
     ink(pants & front & (abs(a-(.126+.30*(z-.85)))<.0028)&(z>.835),[20,21,22])
     loop = pants & (abs(a-.107)<.006)&(z>.908)&front
     ink(loop,[48,49,49])
-    return rgb, sleeve, sleeve & ~cuff & ~sleeve_cap
+    ink(blue, [31, 79, 184])
+    return rgb, sleeve, sleeve & ~cuff & ~sleeve_cap & ~blue, blue
 
 
 def pad_atlas(pixels, owner):
