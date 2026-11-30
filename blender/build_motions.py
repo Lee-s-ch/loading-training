@@ -360,8 +360,33 @@ R, L = SIDES
 LADDER_WRIST = {R: (-.175, .20), L: (.175, .20)}
 
 
+# One rung (0.30 m) per 2 s cycle, one limb at a time (three points always on the ladder), "step-to" footwork:
+# the lead foot steps one rung, the body rises (or lowers) onto it, the trail foot joins it on the same rung.
+# Because the body pauses while the lead foot steps, the rungs do not move past the body at a constant speed:
+# rung_offset() is that motion. The page uses the same curve (ladderRise in index.html): change both together.
+LADDER = {
+    True: dict(rise=(28, 56), lead=(L, 15, .40), trail=(R, 31), hands={R: 0, L: 46}, hand_land=1.62),
+    False: dict(rise=(24, 52), lead=(R, 3, .10), trail=(L, 18), hands={L: 33, R: 48}, hand_land=1.30),
+}
+
+
+def ladder_rise(frame, up):
+    """Share (0..1, then 1..2, ...) of the rung the body has climbed or descended by `frame`; 5 % spread evenly so
+    the curve never stalls (the page maps height back to clip time)."""
+    a, b = LADDER[up]["rise"]
+    cycles, r = divmod(frame, 60)
+    return cycles + .05 * r / 60 + .95 * smooth(min(1., max(0., (r - a) / (b - a))))
+
+
+def rung_offset(up, frame):
+    """How far the rungs have moved past the body (rung space, metres) since frame 0."""
+    return (-.30 if up else .30) * ladder_rise(frame, up)
+
+
 def rung_phase(up):
-    return (.55 + .01 * 27, -.01) if up else (.07 - .01 * 12, .01)
+    """Rung-space ankle height of a rung at frame 0, chosen so the lead foot lands exactly on its target height."""
+    _, start, target = LADDER[up]["lead"]
+    return (target - rung_offset(up, start + 12)) % .30
 
 
 def rung_distance(knees, rung_height):
@@ -591,9 +616,9 @@ class MotionBuilder:
                 knees = points - pose.rig.origin
                 if knee_z is not None:
                     return np.maximum(0, knees[:, 2:3] - (knee_z - .002))
-                phase, velocity = rung_phase(clip == "ladder_up")
+                up = clip == "ladder_up"
                 toe_offset = (level @ pose.rig.local_t[pose.rig.names[toe_name]])[1]
-                clearance = rung_distance(knees, phase + velocity * frame + toe_offset)
+                clearance = rung_distance(knees, rung_phase(up) + rung_offset(up, frame) + toe_offset)
                 lateral = (-1 if side == R else 1) * knees[:, 0]
                 return np.maximum(0, np.column_stack((knees[:, 2] - .298, -knees[:, 2],
                                                        .062 - clearance, .102 - lateral,
@@ -842,12 +867,28 @@ class MotionBuilder:
 
     def ladder(self, up):
         clip = "ladder_up" if up else "ladder_down"
-        swing = {(R, "hand"): 0, (L, "foot"): 15, (L, "hand"): 30, (R, "foot"): 45} if up else {
-            (R, "foot"): 0, (L, "hand"): 15, (L, "foot"): 30, (R, "hand"): 45}
+        cfg = LADDER[up]
+        lead_side, lead_start, lead_target = cfg["lead"]
+        trail_side, trail_start = cfg["trail"]
+        swing = {(lead_side, "foot"): lead_start, (trail_side, "foot"): trail_start,
+                 **{(side, "hand"): start for side, start in cfg["hands"].items()}}
         # Keep the forward knee bend when the swing crosses the nearest rung.
         ankle_clearance = {6: (-.018, 0.), 7: (.052, .022)} if up else {
             5: (.055, .027), 6: (-.013, 0.)}
-        plant_height, velocity = rung_phase(up)
+        plant_height = rung_phase(up)
+        D = lambda f: rung_offset(up, f)
+        on_rung = lambda y, f: plant_height + D(f) + .30 * round((y - plant_height - D(f)) / .30)
+        # where each limb lands (rung space, at its landing frame): the lead foot on the rung nearest its target,
+        # the trail foot on that same rung, the hands on the stiles at a fixed height
+        lands = {(lead_side, "foot"): on_rung(lead_target, lead_start + 12)}
+        lands[trail_side, "foot"] = lands[lead_side, "foot"] + D(trail_start + 12) - D(lead_start + 12)
+        for side in cfg["hands"]:
+            lands[side, "hand"] = cfg["hand_land"]
+
+        def held(key, f):  # height of a planted limb at frame f (it landed at its landing frame, this cycle or the last)
+            land = swing[key] + 12
+            return lands[key] + D(f) - (D(land) if f >= land else D(land - 60))
+
         frames = []
         for f in range(60):
             spec = dict(dy=-.02, dz=-.14, pitch=8, leg_pole=(.35, 0, .94), arms={}, feet={},
@@ -856,19 +897,19 @@ class MotionBuilder:
             for (side, kind), start in swing.items():
                 phase = (f - start) % 60
                 sign = -1 if side == R else 1
-                lo, hi = (.07, .55) if kind == "foot" else (1.22, 1.70)
-                departure, landing = (lo, hi) if up else (hi, lo)
+                landing = lands[side, kind]
                 flight = phase < 12
                 if flight:
                     t = phase / 12
                     envelope = math.sin(math.pi * t) ** 2
+                    departure = held((side, kind), start)
                     y = departure + (landing - departure) * smooth(t)
                     if kind == "foot":
                         y += .06 * envelope
-                        if not up and phase >= 9:
+                        if landing < departure and phase >= 9:
                             y = landing + .02 * (1 - smooth((phase - 9) / 3))
                 else:
-                    y = landing + velocity * (phase - 12)
+                    y = held((side, kind), f)
                     envelope = 0.
                 if kind == "hand":
                     overhead = y >= 1.57
@@ -880,7 +921,7 @@ class MotionBuilder:
                     if (phase >= 57 or phase <= 12) and up:
                         spec["look"] = (rail_x, landing, .25)
                 else:
-                    dy, dz = ankle_clearance.get(phase, (0., 0.))
+                    dy, dz = ankle_clearance.get(phase, (0., 0.)) if side == lead_side else (0., 0.)  # the trail foot only moves within one rung
                     spec["feet"][side] = dict(ankle=(sign * .10, y + dy, .16 - (.06 if up else .08) * envelope + dz))
                     if flight:
                         spec.update(dx=-sign * .02 * envelope, roll=-sign * 3 * envelope,
@@ -890,8 +931,8 @@ class MotionBuilder:
                     else:
                         plants[side] = self.foot_goal(side, spec)[3]
                         if phase == 12:
-                            rung = round((y - plant_height - velocity * f) / .30)
-                            assert abs(y - (plant_height + velocity * f + .30 * rung)) < 1e-10
+                            rung = round((y - plant_height - D(f)) / .30)
+                            assert abs(y - (plant_height + D(f) + .30 * rung)) < 1e-10
                             print(f"{clip} {side} plant f{f}: ankle y={y:.3f} m, "
                                   f"ToeBase y={plants[side][1] - self.rig.origin[1]:.3f} m, rung {rung}")
             result = self.solve(clip, f, spec)
@@ -955,7 +996,7 @@ def eased_finger_samples(keys, values):
 def finger_keys(name, side, end, authored_keys):
     if authored_keys is not None:
         return list(authored_keys)
-    start = ({R: 0, L: 30} if name == "ladder_up" else {R: 45, L: 15})[side]
+    start = LADDER[name == "ladder_up"]["hands"][side]
     return sorted({0, end, *((start + offset) % end for offset in (0, 13, 14, 59))})
 
 
@@ -1289,11 +1330,11 @@ def verify_details(builder, clips):
                     knee_z.append((float(state.get(side + "Leg")[2] - rig.origin[2]), frame, side))
                 if clip.startswith("ladder"):
                     knee = state.get(side + "Leg") - rig.origin
-                    base, velocity = rung_phase(clip == "ladder_up")
+                    up = clip == "ladder_up"
                     toe = state.get(side + "ToeBase") - state.get(side + "Foot")
                     knee_x.append((float(abs(knee[0])), frame, side))
                     knee_z.append((float(knee[2]), frame, side))
-                    clearance.append((float(rung_distance(knee[None, :], base + velocity * frame + toe[1])[0]), frame, side))
+                    clearance.append((float(rung_distance(knee[None, :], rung_phase(up) + rung_offset(up, frame) + toe[1])[0]), frame, side))
                     if gripping:
                         wrist_xz = (wrist - rig.origin)[[0, 2]]
                         grip_errors[side].append((float(np.linalg.norm(wrist_xz - LADDER_WRIST[side])), frame))
@@ -1491,10 +1532,10 @@ def render_sheets(path, folder, rig, clips):
                 elif clip.startswith("ladder"):
                     for x, _ in LADDER_WRIST.values():
                         rod((x, -.10, .25), (x, 2.10, .25), .012, "target")
-                    landing, height, velocity = (27, .55, -.01) if clip == "ladder_up" else (12, .07, .01)
+                    up = clip == "ladder_up"
                     toe_offset = positions[R + "ToeBase"][1] - positions[R + "Foot"][1]
                     for k in range(-3, 9):
-                        y = height + velocity * (frame - landing) + .30 * k + toe_offset
+                        y = rung_phase(up) + rung_offset(up, frame) + .30 * k + toe_offset
                         if -.04 <= y <= 2.08:
                             rod((-.175, y, .25), (.175, y, .25), .009, "target")
                 heading = clip.replace("_", " ").upper() if column == 0 and row == 0 else ""
