@@ -569,6 +569,33 @@ const AO_KEEP = 0.4;
 function softenAO(root) { const done = new Set(); root.traverse((m) => { const c = m.geometry?.attributes.color; if (!m.isMesh || !c || done.has(c)) return; done.add(c);
   for (let i = 0; i < c.count; i++) for (let k = 0; k < Math.min(3, c.itemSize); k++) c.setComponent(i, k, 1 - AO_KEEP * (1 - c.getComponent(i, k)));
   c.needsUpdate = true; }); }
+/* speed: an instanced copy needs its own material. Sharing one material between a plain mesh and an InstancedMesh makes
+   the renderer re-check (and re-select) the shader program at every switch, every frame. */
+const instMats = new Map();
+const instMat = (m) => {
+  const list = [m].flat().map((x) => {
+    if (!instMats.has(x)) { const c = x.clone(); c.onBeforeCompile = x.onBeforeCompile; c.customProgramCacheKey = x.customProgramCacheKey; instMats.set(x, c); } /* clone() drops shader hooks */
+    return instMats.get(x);
+  });
+  return Array.isArray(m) ? list : list[0];
+};
+/* speed: a hand-built stand-in the Blender model replaced is hidden for good and left out of the per-frame matrix walk
+   (getWorldPosition still works on it: that call updates on demand) */
+const retire = (o) => { o.visible = false; o.matrixWorldAutoUpdate = false; };
+/* speed: scenery that never moves gets its matrices once and is skipped by the per-frame matrix walk */
+function freeze(o) {
+  o.updateMatrixWorld(true);
+  o.traverse((x) => { x.matrixAutoUpdate = false; });
+  o.matrixWorldAutoUpdate = false;
+}
+/* speed: parts smaller than ~0.4 m across cast no shadow (invisible at this shadow-map resolution, but each one is an extra draw) */
+function trimShadows(root, r = 0.2) {
+  root.traverse((m) => {
+    if (!m.isMesh || !m.castShadow || !m.geometry?.attributes?.position) return;
+    if (!m.geometry.boundingSphere) m.geometry.computeBoundingSphere();
+    if (m.geometry.boundingSphere.radius < r) m.castShadow = false;
+  });
+}
 new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath("https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/libs/draco/gltf/")).load("tex/bay.glb", (g) => {
   softenAO(g.scene);
   const full = g.scene.getObjectByName("bay_static"), lite = g.scene.getObjectByName("bay_lite");
@@ -586,21 +613,21 @@ new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath("https://cdn.js
     if (["lane_concrete", "island_paint"].includes(name)) rackSurface(m.material);
     if (name === "frame_steel" || name === "safety_yellow") rackSurface(m.material, name);
   });
-  prep(full, true); scene.add(full);
-  bayCode.forEach((o) => (o.visible = false));
+  prep(full, true); trimShadows(full); scene.add(full); freeze(full);
+  bayCode.forEach(retire);
   if (lite) { // the twelve neighbouring bays: one instanced draw per material instead of a copy per bay
     prep(lite, false); lite.updateMatrixWorld(true);
     const m4 = new THREE.Matrix4();
     lite.traverse((m) => {
       if (!m.isMesh) return;
-      const im = new THREE.InstancedMesh(m.geometry, m.material, KS.length);
+      const im = new THREE.InstancedMesh(m.geometry, instMat(m.material), KS.length);
       KS.forEach((k, i) => {
         im.setMatrixAt(i, m4.makeTranslation(0, 0, BAY * k).multiply(m.matrixWorld));
         im.setColorAt(i, new THREE.Color().setRGB(1, .98, .94).multiplyScalar(.81 + .17 * Math.abs(Math.sin(k*16.3))));
       });
-      im.castShadow = false; im.receiveShadow = true; im.computeBoundingSphere(); scene.add(im);
+      im.castShadow = false; im.receiveShadow = true; im.computeBoundingSphere(); scene.add(im); freeze(im);
     });
-    ENV_BAY_CODE.forEach((o) => (o.visible = false));
+    ENV_BAY_CODE.forEach(retire);
   }
   fadeList = null; // let the see-through check pick up the new meshes
 }, undefined, (e) => console.warn("tex/bay.glb:", e));
@@ -774,7 +801,7 @@ for (const x of [-5.2, 2.4]) {
 }
 for (const x of [-4.0, -2.7, -1.4, -0.1, 1.2]) { const ring = mesh(new THREE.TorusGeometry(1.16, 0.025, 8, 64), mat.steel, V(x, 2.42, 0)); ring.rotation.y = Math.PI / 2; ring.scale.y = 0.82; }
 { // rivets along every bulkhead ring, one instanced mesh
-  const rv = new THREE.InstancedMesh(new THREE.SphereGeometry(0.016, 6, 4), mat.steel, 5 * 56), m4 = new THREE.Matrix4(); let k = 0;
+  const rv = new THREE.InstancedMesh(new THREE.SphereGeometry(0.016, 6, 4), instMat(mat.steel), 5 * 56), m4 = new THREE.Matrix4(); let k = 0;
   for (const x of [-4.0, -2.7, -1.4, -0.1, 1.2]) for (let i = 0; i < 56; i++) { const a = (i / 56) * Math.PI * 2; for (const dx of [-0.035]) { m4.makeTranslation(x + dx, 2.42 + Math.sin(a) * 1.17 * 0.82, Math.cos(a) * 1.17); rv.setMatrixAt(k++, m4); } }
   rv.castShadow = false; rv.receiveShadow = true; scene.add(rv);
   for (const a of [0.18, -0.18]) { const seam = cyl(0.012, 7.6, mat.steel, V(-1.4, 2.42 + Math.sin(-Math.PI / 2 + a) * 1.152 * 0.82, Math.cos(-Math.PI / 2 + a) * 1.152), scene, 6); seam.rotation.z = Math.PI / 2; } // weld seams underneath
@@ -850,7 +877,7 @@ const blob = (w, d, a) => { const c = document.createElement("canvas"); c.width 
 // Retain the mesh for raycasts and as a transform for its Blender replacement.
 const pickSurface = new THREE.MeshBasicMaterial({ visible: false });
 function hideSurface(m) {
-  if (faded.has(m)) { m.material.dispose(); faded.delete(m); }
+  if (faded.has(m)) faded.delete(m); /* the faded copy is shared and kept (see updateFade) */
   m.material = pickSurface; m.castShadow = m.receiveShadow = false;
 }
 // Blender-made tanker (blender/build_tanker.py): one body plus one wheel copied onto each wheel pivot, so rolling and
@@ -866,9 +893,11 @@ new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath("https://cdn.js
     else if (ladderMeshes.includes(c)) hideSurface(c);
     else if (c.isMesh && c.renderOrder !== 1) c.visible = false;   // keep the contact shadow
   }
+  trimShadows(body);
   truck.add(body);
-  parkedTruck.children.forEach((o) => (o.visible = false));
+  parkedTruck.children.forEach(retire);
   const parkedBody = body.clone();
+  trimShadows(parkedBody, 0.6); /* the truck in the next lane: only its big panels throw a shadow */
   parkedBody.traverse(m => {
     if (m.material?.name === "cab_paint") {
       m.material = m.material.clone(); m.material.color.setHex(0x798e9a);
@@ -1313,7 +1342,7 @@ function ladderClip(onLadder) {
   const dy = act.walk.y - driver.position.y;
   /* the whole climb uses the climbing clip: ground -> bumper step -> rungs -> deck edge, and back down,
      so he never rises or sinks in the standing pose */
-  const name = dy > 0.01 && [S.ladderMount, S.ladderTop, S.ladderExit].includes(act.walk) ? "ladder_up"
+  const name = dy > 0.01 && [S.ladderMount, S.ladderTop, S.ladderLip].includes(act.walk) ? "ladder_up"
     : dy < -0.01 && [S.ladderTop, S.ladderMount, S.ladderFoot].includes(act.walk) ? "ladder_down" : null;
   return name && YB.acts[name] ? name : null;
 }
@@ -1328,9 +1357,12 @@ function ybPose(dt, walking, onLadder, ladder, holdingLever) {
     const c = 0.135, height = driver.position.y - RUNGS[0];
     const time = THREE.MathUtils.euclideanModulo(((up ? height : -height) + c) / 0.60 * 2.0, 2.0);
     ybPlay(ladder, { ts: 0, time, fade: 0 });
-  } else if (onLadder) {
+  } else if (onLadder && !(walking && act?.walk && Math.abs(act.walk.y - driver.position.y) < 0.02)) {
     // Keep the existing procedural mount and exit legs.
     ybPlay(YB.idle);
+  } else if (onLadder) {
+    /* level steps between the top rung and the deck: a few walking steps, not a standing slide */
+    ybPlay("walk_sym", { ts: act.speed / 1.45 * (act.keep ? -1 : 1) });
   } else if (work) {
     const ts = act.reverse ? -1 : 1, dur = work.getClip().duration;
     if (YB.seg !== act) {
@@ -1470,9 +1502,13 @@ const hoseAxis = (k) => { const a = (Math.PI / 2) * k; return V(0, Math.cos(a), 
 let flowCurve = null;
 const ARM_END = V(0, 0, 0);
 let armKey = "";
+/* bottom hoses are moved one at a time by hand: held = the hose in the driver's right hand, k[i] = a hose already
+   set down at its other end while the pair as a whole (T.arm) has not switched yet */
+const hoseHold = { held: null, k: [null, null] };
 function updateArm() {
   const k = ease(T.arm.k);
-  if (armKey === mode + k) return; armKey = mode + k;
+  const key = mode + k + hoseHold.k.join() + (hoseHold.held === null ? "" : keyOf(rightPalm()));
+  if (armKey === key) return; armKey = key;
   if (mode === "top") {
     const md = MODES.top, e = md.armA.clone().lerp(md.armB, k);
     ARM_END.copy(e);
@@ -1488,15 +1524,16 @@ function updateArm() {
     lever.position.copy(e).add(V(0.14, 0.12, 0.02));
   } else {
     MODES.bottom.hoses.forEach((h, i) => {
-      const e = h.a.clone().lerp(h.b, k);
+      const ki = hoseHold.k[i] ?? k;
+      const e = hoseHold.held === i ? rightPalm() : h.a.clone().lerp(h.b, ki);
       // hangs from the overhead swivel, bellies out under its own weight, then runs straight into the coupler along its axis
-      const top = V(h.start.x, Math.max(e.y + 1.4, 2.4), h.start.z + 0.04), ax = hoseAxis(k);
+      const top = V(h.start.x, Math.max(e.y + 1.4, 2.4), h.start.z + 0.04), ax = hoseAxis(ki);
       const entry = e.clone().addScaledVector(ax, 0.32), tail = e.clone().addScaledVector(ax, 0.16);
-      const belly = top.clone().lerp(entry, 0.55).add(V(0, -0.18 - 0.12 * k, -0.1 - 0.12 * k));
+      const belly = top.clone().lerp(entry, 0.55).add(V(0, -0.18 - 0.12 * ki, -0.1 - 0.12 * ki));
       const c = new THREE.CatmullRomCurve3([h.start, top, belly, entry, tail, e], false, "centripetal");
       setTube(hoseTubes[i], c, 72, keyOf(e));
       hoseEnds[i].position.copy(e);
-      hoseEnds[i].rotation.set(-Math.PI / 2 * k, 0, 0); // local +y (hose tail) follows hoseAxis(k): up when stowed, toward the island when connected
+      hoseEnds[i].rotation.set(-Math.PI / 2 * ki, 0, 0); // local +y (hose tail) follows hoseAxis(k): up when stowed, toward the island when connected
       if (i === 0) { flowCurve = c; ARM_END.copy(e); }
     });
   }
@@ -1934,7 +1971,8 @@ function poseDriver(dt) {
 // standing spots and the route up the rear ladder
 const S = {
   rod: V(-4.2, 0, -2.25), chock: V(2.6, 0, -2.05), plug: V(-0.62, 0, -2.05), lc: V(1.3, 0, -2.2), valves: V(-0.57, 0, -2.0),
-  rack: V(6.2, 0, -2.25), rear: V(6.75, 0, -2.25), ladderFoot: V(6.94, 0, -0.45), ladderMount: V(6.56, 0.93, -0.45), ladderTop: V(6.56, 3.0, -0.45), ladderExit: V(5.92, TOPY, -0.45),
+  rack: V(6.2, 0, -2.25), rear: V(6.75, 0, -2.25), ladderFoot: V(6.94, 0, -0.45), ladderMount: V(6.56, 0.93, -0.45), ladderTop: V(6.56, 3.0, -0.45),
+  ladderLip: V(6.52, TOPY, -0.45), /* standing on the top rung: the climb ends here, then he walks onto the deck */ ladderExit: V(5.92, TOPY, -0.45),
   deck: V(5.4, TOPY, 0), topStand: V(0.7, TOPY, 0.05), band: V(-0.3, 0, -2.25), couplers: V(1.05, 0, -2.0), vapor: V(2.35, 0, -2.0),
 };
 const DECK_BOUNDS = { minX: -1.35, maxX: 5.45, minZ: -0.22, maxZ: 0.22 };
@@ -1962,8 +2000,8 @@ const go = walk;
 const nearFoot = () => driver.position.distanceTo(S.ladderFoot) < 0.3; // already standing at the ladder: no detour to the rear
 /* already in the lane at the ladder (e.g. just hooked the lanyard there): step straight to the foot, no detour back to the rear */
 const nearLadderLane = () => driver.position.x > 6.4 && driver.position.y < 0.05 && driver.position.distanceTo(S.ladderFoot) < 1.2;
-const climbSeq = () => [dyn(() => (nearFoot() ? [] : nearLadderLane() ? [walk(S.ladderFoot)] : [go(S.rear), walk(S.ladderFoot)])), face(V(0, 0, -0.45)), walk(S.ladderMount, 0.6), walk(S.ladderTop, 0.75), walk(S.ladderExit, 0.5), walk(S.deck, 1.0), now_(() => { state.onTop = true; log("후면 사다리로 유조차 위에 오름"); })];
-const descendSeq = () => [walk(S.deck), walk(S.ladderExit, 0.8), face(V(-10, TOPY, -0.45)), walk(S.ladderTop, 0.5, true), walk(S.ladderMount, 0.75, true), walk(S.ladderFoot, 0.6, true), now_(() => { state.onTop = false; log("유조차에서 내려옴"); }),
+const climbSeq = () => [dyn(() => (nearFoot() ? [] : nearLadderLane() ? [walk(S.ladderFoot)] : [go(S.rear), walk(S.ladderFoot)])), face(V(0, 0, -0.45)), walk(S.ladderMount, 0.6), walk(S.ladderTop, 0.75), walk(S.ladderLip, 0.6), walk(S.ladderExit, 0.6), walk(S.deck, 1.0), now_(() => { state.onTop = true; log("후면 사다리로 유조차 위에 오름"); })];
+const descendSeq = () => [walk(S.deck), walk(S.ladderExit, 0.8), face(V(-10, TOPY, -0.45)), walk(S.ladderLip, 0.5, true), walk(S.ladderTop, 0.5, true), walk(S.ladderMount, 0.75, true), walk(S.ladderFoot, 0.6, true), now_(() => { state.onTop = false; log("유조차에서 내려옴"); }),
   dyn(() => (state.clipped ? at(S.ladderFoot, HOOK_REST, () => A.clip(false), { action: "clip", up: true, clip: WORK_CLIPS.hook }) : [])), walk(S.rear)]; // unhook right at the ladder foot, then step back
 const down = () => dyn(() => (state.onTop ? descendSeq() : []));
 const up = () => dyn(() => (state.onTop ? [] : [B.harness(true), B.clip(true), ...climbSeq()]));
@@ -2086,7 +2124,26 @@ function at(spot, target, fn, o = {}) {
 const CARRY = {
   chock: { spot: () => S.chock, contact: chockContact, pick: { clip: WORK_CLIPS.pickup }, put: { clip: WORK_CLIPS.place } },
   plug: { spot: () => S.plug, contact: plugContact, pick: { byHeight: true }, put: { byHeight: true } },
+  vapor: { spot: () => S.vapor, contact: vaporContact, pick: { byHeight: true }, put: { byHeight: true } },
 };
+/* the two product hoses (bottom), one at a time: take hose A by its coupler, carry it, couple it; then hose B.
+   Loading may only start once both are on (T.arm switches after the second); taking the first off ends it. */
+function hoseCarry(on) {
+  const H = MODES.bottom.hoses, seq = [];
+  for (const i of [0, 1]) {
+    const from = on ? H[i].a : H[i].b, to = on ? H[i].b : H[i].a;
+    seq.push(...at(S.couplers, from, () => {
+      if (!on && i === 0) { A.arm(false); T.arm.k = 0; hoseHold.k = [1, 1]; }
+      hoseHold.held = i;
+    }, { action: "arm", byHeight: true, target: () => hoseEnds[i].getWorldPosition(V(0, 0, 0)) }));
+    seq.push(...at(S.couplers, to, () => {
+      hoseHold.held = null; hoseHold.k[i] = on ? 1 : null;
+      if (on && i === 1) { A.arm(true); T.arm.k = 1; hoseHold.k = [null, null]; }
+      render();
+    }, { action: "arm", byHeight: true, target: () => to.clone() }));
+  }
+  return seq;
+}
 function carry(key, on, set) {
   const t = T[key], c = CARRY[key], from = on ? "a" : "b", to = on ? "b" : "a";
   return [
@@ -2115,9 +2172,9 @@ const B = { // one self-checking move per piece of work
     if (T.arm.on === on) return [];
     return mode === "top"
       ? [up(), ...at(S.topStand, MODES.top.armB, () => A.arm(on), { action: "arm", up: true, clip: on ? WORK_CLIPS.pull : WORK_CLIPS.push, target: armHandle }), wait(0.7)]
-        : [down(), ...at(S.couplers, V(1.05, 0.95, -1.3), () => A.arm(on), { action: "arm", byHeight: true, target: couplerHandle }), wait(0.7)];
+        : [down(), ...hoseCarry(on), wait(0.7)];
   }),
-  vapor: (on) => dyn(() => (T.vapor.on === on ? [] : [down(), ...at(S.vapor, T.vapor.b, () => A.vapor(on), { action: "vapor", byHeight: true, target: vaporContact }), wait(0.5)])),
+  vapor: (on) => dyn(() => (T.vapor.on === on ? [] : [down(), ...carry("vapor", on, A.vapor), wait(0.5)])),
   ready: () => dyn(() => (state.ready || state.loading || state.loaded ? [] : [up(), ...at(S.topStand, upperButton(), A.ulc, { action: "ready", clip: WORK_CLIPS.button })])),
   lever: () => dyn(() => (state.loading || state.loaded || !state.ready ? [] : at(S.topStand, armHandle(), A.lever, { action: "lever", stance: "lever_pull" }))),
   stop: () => now_(() => stopLoad("?? ??")),
@@ -2359,6 +2416,7 @@ function resetScene(m) {
   Object.assign(state, FRESH);
   $("band-off").checked = true; ui.vehicle.checked = false; ui.fault.checked = false;
   for (const t of Object.values(T)) { t.on = false; t.k = 0; t.held = false; }
+  hoseHold.held = null; hoseHold.k = [null, null];
   driver.position.copy(HOME); driver.rotation.y = Math.PI / 2; fp.yaw = driver.rotation.y; look.target = null;
   topOnly.visible = m === "top"; bottomOnly.visible = m === "bottom"; tTop.visible = m === "top"; tBot.visible = m === "bottom";
   resetDrive();
@@ -2604,9 +2662,9 @@ const ITEMS = [
     if (mode === "top" && !state.onTop) return { label: "로딩암: 유조차 위에서 조작", blocked: true };
     if (state.loading) return { label: "출하 중: 먼저 출하를 끝내세요", blocked: true };
     const label = mode === "top" ? (T.arm.on ? "로딩암 복귀" : "로딩암을 해치에 삽입") : (T.arm.on ? "커플러 해체" : "커플러 장착");
-    return { label, run: () => doAct(mode === "top" ? MODES.top.armB : V(1.05, 0.95, -1.3), () => A.arm(!T.arm.on),
-      mode === "top" ? { action: "arm", up: true, clip: T.arm.on ? WORK_CLIPS.push : WORK_CLIPS.pull, target: armHandle }
-        : { action: "arm", byHeight: true, target: couplerHandle }) };
+    return { label, run: () => (mode === "top" ? doAct(MODES.top.armB, () => A.arm(!T.arm.on),
+      { action: "arm", up: true, clip: T.arm.on ? WORK_CLIPS.push : WORK_CLIPS.pull, target: armHandle })
+      : (sfx.click(), queue.push(B.arm(!T.arm.on)), render())) };
   } },
   { id: "lever", info: "arm", meshes: () => [lever], pos: () => lever.position, avail: () => {
     if (mode !== "top" || !state.onTop || !T.arm.on || state.loaded) return null;
@@ -2614,7 +2672,7 @@ const ITEMS = [
       run: () => doAct(armHandle(), A.lever, { action: "lever", stance: state.loading && !state.paused ? undefined : "lever_pull" }) };
   } },
   { id: "vapor", meshes: () => [vaporTube, vaporEnd, vaporPort], pos: () => vaporEnd.position, avail: () => mode === "bottom" && (state.loading ? { label: "출하 중: 먼저 출하를 끝내세요", blocked: true }
-    : { label: T.vapor.on ? "유증기 회수 호스 해체" : "유증기 회수 호스 체결", run: () => doAct(T.vapor.b, () => A.vapor(!T.vapor.on), { action: "vapor", byHeight: true, target: vaporContact }) }) },
+    : { label: T.vapor.on ? "유증기 회수 호스 해체" : "유증기 회수 호스 체결", run: () => { sfx.click(); queue.push(B.vapor(!T.vapor.on)); render(); } }) },
 ];
 const extMeshes = [], extNear = () => extMeshes.map((g) => g.userData.p).sort((a, b) => a.distanceTo(driver.position) - b.distanceTo(driver.position))[0];
 function fightFire() {
@@ -3093,8 +3151,13 @@ const FIRE_NOTE = {
 // anything between the camera and the driver turns see-through so the work stays visible
 let roofSkin;
 const fadeRay = new THREE.Raycaster(), faded = new Map(); let fadeTick = 0, fadeList = null; // static list of meshes that can block the view
+/* speed: the see-through test is a triangle-level ray cast over the whole scene. Run it about 6 times a second and only
+   when the camera or the driver has moved; keep each faded copy of a material so fading in and out compiles nothing new. */
+const fadeCopy = new WeakMap(), fadeLast = { cam: V(1e9, 0, 0), drv: V(1e9, 0, 0), view: "" };
 function updateFade() {
-  if (++fadeTick % 3) return;
+  if (++fadeTick % 10) return;
+  if (fadeList && camera.position.distanceToSquared(fadeLast.cam) < 1e-4 && driver.position.distanceToSquared(fadeLast.drv) < 1e-4 && fadeLast.view === currentView) return;
+  fadeLast.cam.copy(camera.position); fadeLast.drv.copy(driver.position); fadeLast.view = currentView;
   const aboveRoof = camera.position.y > 7.15 || currentView === "all";
   if (roofSkin) roofSkin.visible = !aboveRoof;
   else for (const panel of fallbackCutaway) panel.visible = !aboveRoof;
@@ -3106,10 +3169,17 @@ function updateFade() {
     for (const h of fadeRay.intersectObjects(fadeList, false)) {
       const o = h.object; if (!shown(o) || (aboveRoof && o.userData.roofFrame)) continue;
       keep.add(o);
-      if (!faded.has(o)) { const orig = o.material, m = orig.clone(); m.transparent = true; m.opacity = 0.2; m.depthWrite = false; faded.set(o, orig); o.material = m; }
+      if (!faded.has(o)) {
+        const orig = o.material;
+        let m = fadeCopy.get(orig);
+        if (!m || m.userData.from !== orig.version) { /* re-copy if the original changed since (late texture, colour) */
+          m?.dispose(); m = orig.clone(); m.transparent = true; m.opacity = 0.2; m.depthWrite = false; m.userData.from = orig.version; fadeCopy.set(orig, m);
+        }
+        faded.set(o, orig); o.material = m;
+      }
     }
   }
-  for (const [o, orig] of faded) if (!keep.has(o)) { o.material.dispose(); o.material = orig; faded.delete(o); }
+  for (const [o, orig] of faded) if (!keep.has(o)) { o.material = orig; faded.delete(o); }
 }
 { const b = MODES.bottom.hook, t = MODES.top.hook;   // pegs the band hangs on when not worn
   const pb = cyl(0.012, 0.09, mat.steel, V(b.x, b.y + 0.005, b.z + 0.03), scene, 8); pb.rotation.x = Math.PI / 2;
@@ -3159,14 +3229,14 @@ detailLoader.load("tex/canopy.glb", ({ scene: model }) => {
     const part = model.getObjectByName(name);
     if (!part) continue;
     part.traverse((o) => { if (o.isMesh) { o.receiveShadow = name !== "hills"; o.castShadow = name === "canopy"; if (name === "canopy") o.userData.roofFrame = true; } });
-    scene.add(part);
-    originals.forEach((o) => (o.visible = false));
+    scene.add(part); freeze(part);
+    originals.forEach(retire);
   }
   const skin = model.getObjectByName("roof_skin");
   if (skin) {
     // Floor bake provides broad roof shade. The shadow map resolves the individual framing members.
     skin.traverse(m => { if (m.isMesh) { m.castShadow = false; m.receiveShadow = true; } });
-    roofSkin = skin; scene.add(skin);
+    roofSkin = skin; scene.add(skin); freeze(skin);
   }
   const storage = model.getObjectByName("storage_tank");
   if (storage) {
@@ -3174,12 +3244,12 @@ detailLoader.load("tex/canopy.glb", ({ scene: model }) => {
     const tanks = [[-121,-48,1.04],[-145,-31,1.1],[-118,-71,.96],[110,43,1.06],[133,58,1.15],[114,69,.94]];
     storage.traverse(m => {
       if (!m.isMesh) return;
-      const bank = new THREE.InstancedMesh(m.geometry, m.material, tanks.length);
+      const bank = new THREE.InstancedMesh(m.geometry, instMat(m.material), tanks.length);
       tanks.forEach(([x,z,size],i) => {
         const transform = new THREE.Matrix4().makeScale(size,size,size).setPosition(x,0,z);
         bank.setMatrixAt(i, transform.multiply(m.matrixWorld));
       });
-      bank.computeBoundingSphere(); bank.raycast = () => {}; scene.add(bank);
+      bank.computeBoundingSphere(); bank.raycast = () => {}; scene.add(bank); freeze(bank);
     });
   }
   const bottle = model.getObjectByName("fire_bottle");
@@ -3195,11 +3265,11 @@ detailLoader.load("tex/canopy.glb", ({ scene: model }) => {
     lite.updateMatrixWorld(true);
     lite.traverse((m) => {
       if (!m.isMesh) return;
-      const copies = new THREE.InstancedMesh(m.geometry, m.material, KS.length), offset = new THREE.Matrix4();
+      const copies = new THREE.InstancedMesh(m.geometry, instMat(m.material), KS.length), offset = new THREE.Matrix4();
       KS.forEach((k, i) => copies.setMatrixAt(i, offset.makeTranslation(0, 0, BAY*k).multiply(m.matrixWorld)));
-      copies.receiveShadow = true; copies.computeBoundingSphere(); scene.add(copies);
+      copies.receiveShadow = true; copies.computeBoundingSphere(); scene.add(copies); freeze(copies);
     });
-    neighbourCode.forEach((m) => (m.visible = false));
+    neighbourCode.forEach(retire);
   }
   glow(hovered, true); glow(aimed, true);
   fadeList = null;
@@ -3425,6 +3495,7 @@ const tmp = new THREE.Vector3();
 let last = performance.now(), flowT = 0, shownQ = -1;
 const appEl = document.getElementById("app"); // the login / home / admin screens cover the whole 3D view
 const covered = () => !!appEl && !appEl.hidden && getComputedStyle(appEl).display !== "none";
+let shadowTick = 0;
 function frame(nowMs) {
   if (covered()) { last = nowMs; requestAnimationFrame(frame); return; } // nothing to see: no simulation, no drawing (saves phone battery)
   if (LOWEND && currentView === "free" && !tween && !fx.fire.on && !scen.on && !drive.on) goView("follow"); // a fire or demo close-up is over: back behind the driver
@@ -3443,6 +3514,8 @@ function frame(nowMs) {
   poseContacts(ladder, holdingLever);
   if (T.chock.held) chock.position.copy(posOf(T.chock)); /* follow this frame's hand, not last frame's */
   if (T.plug.held) updatePlug();
+  if (hoseHold.held !== null) updateArm();
+  if (T.vapor.held) updateVapor();
   finishMotion();
   updateBand(); updateLanyard(); checkBreakaway(); checkLever(); updatePrompt(); updateCharge(dt); updateFx(dt); updateAim();
   if (state.loading && !state.paused) {
@@ -3477,6 +3550,9 @@ function frame(nowMs) {
   }
   if (state.alarm) lampSet(ulcLamp, Math.floor(nowMs / 400) % 2 === 0, 0xe0603a);
   updateFade();
+  /* speed: the shadow map (a second full draw of every caster) is redrawn every other frame: 30 times a second is plenty
+     for a walking driver, and it halves that pass */
+  renderer.shadowMap.autoUpdate = false; renderer.shadowMap.needsUpdate = (shadowTick = (shadowTick + 1) % 2) === 0;
   if (hq && composer && !fxLive) composer.render(); else renderer.render(scene, camera); // vapour and flames are drawn the plain way so they keep their colour
   if (currentView !== "fp" && !drive.on) {
     const w = stage.clientWidth, h = stage.clientHeight;
