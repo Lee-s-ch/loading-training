@@ -68,33 +68,241 @@ def shape_cloth(suit):
     suit.data.update()
 
 
-def hem_rows(suit):
-    """Cut through the shared hip shell, interpolating both UVs and skin weights."""
-    mesh=suit.data
-    mesh.calc_loop_triangles()
-    original=len(mesh.loop_triangles)
-    bm=bmesh.new()
+def hem_rows(suit, anatomy):
+    """Separate the two source patterns at the waistband and face the free hem."""
+    mesh = suit.data
+    bm = bmesh.new()
     bm.from_mesh(mesh)
-    def wave(p):
-        return .003*math.cos(2*math.atan2(p.x,-p.y))
-    for v in bm.verts:
-        v.co.z-=wave(v.co)
-    for z in (.853,.855,.895,.920):
-        faces=[f for f in bm.faces if all(abs(v.co.x)<.232 for v in f.verts)
-               and min(v.co.z for v in f.verts)<z<max(v.co.z for v in f.verts)]
-        edges={e for f in faces for e in f.edges}
-        geom=[*faces,*edges,*{v for e in edges for v in e.verts}]
-        cut=bmesh.ops.bisect_plane(bm,geom=geom,dist=.000001,plane_co=(0,0,z),plane_no=(0,0,1))
-        if z in (.855,.895):
-            for v in cut["geom_cut"]:
-                if isinstance(v,bmesh.types.BMVert):
-                    v.co+=.0015*Vector((v.co.x,v.co.y,0)).normalized()
-    for v in bm.verts:
-        v.co.z+=wave(v.co)
+    marker=bm.verts.layers.int.new("waist_sample")
+    part = bm.faces.layers.int["cloth_panel"]
+    shirt = [f for f in bm.faces if f[part] == 1]
+    pants = [f for f in bm.faces if f[part] == 3]
+    seam = [e for e in bm.edges if {f[part] for f in e.link_faces} == {1,3}]
+    rim = [e for f in pants for e in f.edges if e.is_boundary and min(v.co.z for v in e.verts)>.93]
+    seam_points = [v.co.copy() for e in (seam or rim) for v in e.verts]
+    print("PATTERN panels, waist",len(shirt),len(pants),len(seam),len(rim),flush=True)
+    if not shirt or not pants or not seam_points:
+        raise ValueError("Missing shirt-to-trouser pattern seam")
+    def tree(faces):
+        return BVHTree.FromPolygons([v.co for v in bm.verts],
+                                    [[v.index for v in f.verts] for f in faces])
+    cloth = tree(shirt + pants)
+    trousers = tree(pants)
+    anatomy.data.calc_loop_triangles()
+    arm_groups={g.index for g in anatomy.vertex_groups if any(k in g.name for k in ("Arm","Hand"))}
+    arm_ids={v.index for v in anatomy.data.vertices if sum(g.weight for g in v.groups if g.group in arm_groups)>.5}
+    body = BVHTree.FromPolygons([v.co for v in anatomy.data.vertices],
+                                [t.vertices[:] for t in anatomy.data.loop_triangles if not any(i in arm_ids for i in t.vertices)],all_triangles=True)
+    def radial(angle,z):
+        u = Vector((math.sin(angle),-math.cos(angle),0))
+        return Vector((0,0,z)),u
+    def reach(tree,origin,u):
+        hit = tree.ray_cast(origin,u,.36)[0]
+        return (hit-origin).dot(u) if hit is not None else 0.
+    def support(origin,u):
+        return max(reach(body,origin,u),reach(trousers,origin,u))
+    def clearance(q):
+        return min(body.find_nearest(q)[3],trousers.find_nearest(q)[3])
+    def offset(o,u,target):
+        lo=support(o,u)
+        hi=lo+.085
+        for _ in range(12):
+            mid=(lo+hi)*.5
+            if clearance(o+u*mid)<target: lo=mid
+            else: hi=mid
+        return hi
+    def measure(label,tree):
+        for name,z in (("underarm",1.31),("chest",1.245),("waist",1.078),("hem top",1.007),("hem bottom",.967)):
+            samples=[]
+            for a in np.arange(72)*math.tau/72:
+                o,u=radial(a,z)
+                r=reach(tree,o,u)
+                if r:
+                    q=o+r*u
+                    samples.append(1000*min(body.find_nearest(q)[3],trousers.find_nearest(q)[3]))
+            if samples:
+                print("EASE mm",label,name,np.round(np.percentile(samples,[0,50,100]),2),flush=True)
+    measure("old",cloth)
+    for a in (0,math.pi/2,math.pi, -math.pi/2):
+        q=min(seam_points,key=lambda p:abs(math.remainder(math.atan2(p.x,-p.y)-a,math.tau)))
+        old=.855+.003*math.cos(2*a)
+        print("WAIST/HEM/OVERLAP mm angle",round(math.degrees(a)),"old",np.round([q.z*1000,old*1000,(q.z-old)*1000],1),
+              "new",np.round([q.z*1000,(q.z-.040)*1000,40],1),flush=True)
+    if seam:
+        bmesh.ops.split_edges(bm,edges=seam)
+    waist_angles=[math.atan2(q.x,-q.y) for q in seam_points]
+    waist_z=[q.z for q in seam_points]
+    boundary=[e for f in shirt for e in f.edges if e.is_boundary and all(v.co.z<1.06 for v in e.verts)]
+    ids={tuple(q):i+1 for i,q in enumerate(sorted(set(tuple(p) for p in seam_points)))}
+    pairs={v:ids[tuple(v.co)] for e in boundary for v in e.verts}
+    for f in pants:
+        for v in f.verts:
+            if tuple(v.co) in ids: v[marker]=ids[tuple(v.co)]
+    band_slot=len(mesh.materials)
+    for name,color in (("Hem twill",0x7A7D80),("Hem topstitch",0x595D60),("Trouser waist",0x24262B)):
+        mesh.materials.append(gear.pm(name,color,.9))
+    for f in pants:
+        if f.calc_center_median().z>.935:
+            f.material_index=band_slot+2
+    shirt_vertices={v for f in shirt for v in f.verts}
+    for v in shirt_vertices:
+        x,y,z=v.co
+        if z>=1.32: continue
+        a=math.atan2(x,-y)
+        o,u=radial(a,z)
+        radius=math.hypot(x,y)
+        hem_base=support(*radial(a,.97))+.024
+        waist,axis=radial(a,1.078)
+        target=offset(waist,axis,.028)
+        if z<1.078:
+            target=float(np.interp(z,(1.005,1.078),(hem_base+.002,target)))
+        mix=float(np.interp(z,(1.18,1.32),(1,0)))
+        v.co=o+u*(radius+(target-radius)*mix)
+    weights=bm.verts.layers.deform.active
+    rails={}
+    for v in {v for e in boundary for v in e.verts}:
+        a=math.atan2(v.co.x,-v.co.y)
+        top=float(np.interp(a,waist_angles,waist_z,period=math.tau))
+        radius=max(support(*radial(a,top-d)) for d in (0,.02,.04))+.023
+        axis=radial(a,top)[1]
+        for d in (.003,.020,.040):
+            o,_=radial(a,top-d)
+            gap=clearance(o+axis*radius)
+            if gap<.016: radius+=(.016-gap)*1.15
+            if gap>.027: radius-=(gap-.027)
+        v.co=radial(a,top)[0]+radial(a,top)[1]*(radius+.002)
+        rails[v]=[v]
+        for d,inset in ((.003,0),(.004,0),(.040,0),(.040,-.002)):
+            q=bm.verts.new()
+            for idx,w in v[weights].items():
+                q[weights][idx]=w
+            o,u=radial(a,top-d)
+            q.co=o+u*(radius+inset)
+            if d==.040 and inset==0: q[marker]=-pairs[v]
+            rails[v].append(q)
+    def girth(row):
+        return sum((rails[e.verts[0]][row].co.to_2d()-rails[e.verts[1]][row].co.to_2d()).length for e in set(boundary))
+    print("BLOUSING panel and band girth, difference mm",np.round([1000*girth(0),1000*girth(1),1000*(girth(0)-girth(1))],2),flush=True)
+    for label,row in (("band top",1),("band bottom",3)):
+        values=[1000*clearance(rail[row].co) for rail in rails.values()]
+        print("BAND ease mm",label,np.round(np.percentile(values,[0,50,100]),2),flush=True)
+    for e in set(boundary):
+        loop=e.link_loops[0]
+        a,b=rails[loop.vert],rails[loop.link_loop_next.vert]
+        for j in range(4):
+            f=bm.faces.new((b[j],a[j],a[j+1],b[j+1]))
+            f[part]=1
+            f.material_index=band_slot+(j==1)
+            f.smooth=True
+    bm.verts.index_update()
+    measure("new",tree([f for f in bm.faces if f[part]==1]))
     bm.to_mesh(mesh)
     bm.free()
+    mesh.update()
+
+
+def standing_drape(jacket, anatomy):
+    """Fit the front in the approved standing frame, after the rest-pose bake."""
+    mesh=jacket.data
     mesh.calc_loop_triangles()
-    return len(mesh.loop_triangles)-original
+    labels=mesh.attributes["cloth_panel"].data
+    points=[v.co.copy() for v in mesh.vertices]
+    def panel_tree(panel):
+        return BVHTree.FromPolygons(points,[t.vertices[:] for t in mesh.loop_triangles
+                                    if labels[t.polygon_index].value==panel],all_triangles=True)
+    pants=panel_tree(3)
+    arm_groups={g.index for g in anatomy.vertex_groups if any(n in g.name for n in ("Arm","Hand"))}
+    limb={v.index for v in anatomy.data.vertices if sum(w.weight for w in v.groups if w.group in arm_groups)>.5}
+    body=BVHTree.FromPolygons([v.co for v in anatomy.data.vertices],
+                              [f.vertices[:] for f in anatomy.data.polygons if limb.isdisjoint(f.vertices)])
+    def gap(q):
+        return min(tree.find_nearest(q)[3] for tree in (body,pants))
+    def radius(axis,z,ease):
+        o=Vector((0,0,z))
+        hits=[tree.ray_cast(o,axis,.36)[0] for tree in (body,pants)]
+        lo=max(((p-o).dot(axis) for p in hits if p is not None),default=.09)
+        hi=lo+.08
+        for _ in range(13):
+            mid=(lo+hi)*.5
+            if gap(o+mid*axis)<ease: lo=mid
+            else: hi=mid
+        return hi
+    markers=mesh.attributes["waist_sample"].data
+    rim=[points[i] for i,m in enumerate(markers) if m.value<0]
+    angles=[math.atan2(p.x,-p.y) for p in rim]
+    band_radius=[math.hypot(p.x,p.y) for p in rim]
+    def band(a):
+        return float(np.interp(a,angles,band_radius,period=math.tau))
+    shirt={i for f in mesh.polygons if labels[f.index].value==1 and f.material_index==0 for i in f.vertices}
+    for i in shirt:
+        x,y,z=points[i]
+        a=math.atan2(x,-y)
+        base=float(np.interp(a,angles,[p.z+.040 for p in rim],period=math.tau))
+        if z<=base+.002 or z>=1.29: continue
+        axis=Vector((math.sin(a),-math.cos(a),0))
+        waist=radius(axis,1.078,.029)
+        chest=radius(axis,1.275,.016)
+        target=np.interp(z,(base,1.078,1.275),(band(a)+.002,waist,chest))
+        t=np.interp(z,(base,base+.015,1.21,1.29),(0,1,1,0))
+        mesh.vertices[i].co+=axis*((target-math.hypot(x,y))*t)
+    mesh.update()
+    points[:]=[v.co.copy() for v in mesh.vertices]
+    shell=panel_tree(1)
+    for label,z in (("underarm",1.31),("chest",1.245),("waist",1.078)):
+        distances=[]
+        for a in np.arange(144)*math.tau/144:
+            hit=shell.ray_cast(Vector((0,0,z)),Vector((math.sin(a),-math.cos(a),0)),.35)[0]
+            if hit is not None: distances.append(1000*gap(hit))
+        print("STANDING EASE mm",label,np.round(np.percentile(distances,[0,50,100]),2),flush=True)
+    hem_slot=mesh.materials.find("Hem twill")
+    band_ids={i for f in mesh.polygons if f.material_index==hem_slot for i in f.vertices}
+    for label,rows in (("hem bottom",rim),("hem top",[points[i] for i in band_ids if
+                       points[i].z>np.interp(math.atan2(points[i].x,-points[i].y),angles,[q.z for q in rim],period=math.tau)+.030])):
+        print("STANDING EASE mm",label,np.round(np.percentile([1000*gap(q) for q in rows],[0,50,100]),2),flush=True)
+
+
+def close_armholes(suit,rig):
+    """Give each gusset a closed return so the sleeve can rotate over the yoke."""
+    mesh=suit.data
+    bm=bmesh.new()
+    bm.from_mesh(mesh)
+    part=bm.faces.layers.int["cloth_panel"]
+    weights=bm.verts.layers.deform.active
+    seam=[e for e in bm.edges if {f[part] for f in e.link_faces}=={1,2}]
+    ends={tuple(v.co) for e in seam for v in e.verts}
+    bmesh.ops.split_edges(bm,edges=seam)
+    slot=len(mesh.materials)
+    mesh.materials.append(gear.pm("Gusset twill",0x777A7D,.9))
+    for sign in (-1,1):
+        for layer in (1,2):
+            edges=[e for e in bm.edges if e.is_boundary and e.link_faces[0][part]==layer
+                   and all(tuple(v.co) in ends and sign*v.co.x>0 for v in e.verts)]
+            if not edges: raise ValueError("Missing armscye edge")
+            verts={v for e in edges for v in e.verts}
+            centre=sum((v.co for v in verts),Vector())/len(verts)
+            pivot=rig.data.bones["mixamorig:"+("LeftArm" if sign>0 else "RightArm")].head_local
+            centre=pivot.copy()
+            rails={v:[v] for v in verts}
+            for v in verts:
+                for t in (.33,.67):
+                    p=v.co.lerp(centre,t)
+                    p.x+=sign*.008*math.sin(t*math.pi)
+                    q=bm.verts.new(p)
+                    for idx,w in v[weights].items(): q[weights][idx]=w
+                    rails[v].append(q)
+            pole=bm.verts.new(centre)
+            for idx,w in next(iter(verts))[weights].items(): pole[weights][idx]=w
+            for e in edges:
+                l=e.link_loops[0]
+                a,b=rails[l.vert],rails[l.link_loop_next.vert]
+                for face in ((b[0],a[0],a[1],b[1]),(b[1],a[1],a[2],b[2]),(b[2],a[2],pole)):
+                    f=bm.faces.new(face)
+                    f.material_index=slot
+                    f[part]=layer
+                    f.smooth=True
+    bm.to_mesh(mesh)
+    bm.free()
+    mesh.update()
 
 
 def face_panels(bm, separates):
@@ -270,9 +478,17 @@ def garment_seams(mesh):
             target = min(waist_vertices, key=lambda v: (v.co - start.co).length)
             path(start, target, trunk_edges, lambda p: p.x)
 
+    collar_ids = {face.index for face in collar}
+    waist_seam=[v.co.copy() for e in cuts if any(f in jacket for f in e.link_faces) and
+                any(f in trousers[0] or f in trousers[1] for f in e.link_faces) for v in e.verts]
+    waist_pattern=np.array([(math.atan2(q.x,-q.y),q.z) for q in waist_seam]).T
+    jacket_ids = {f.index for f in jacket}
+    panel_code = bm.faces.layers.int.new("cloth_panel")
+    for f in bm.faces:
+        f[panel_code] = 1 if f.index in jacket_ids else 2 if f.index in sleeve_faces else 3
     bm.to_mesh(mesh)
     bm.free()
-    return sleeve_faces, np.vstack(cuff_edges)
+    return sleeve_faces, np.vstack(cuff_edges), collar_ids, waist_pattern
 
 
 def catmull_rom(controls, stations, samples):
@@ -326,76 +542,6 @@ def strip_widths(sections, outer, inner):
         i = stop[0]
         widths.append(np.interp(width, projected[i-1:i+1], distance[i-1:i+1]))
     return np.array(widths)
-
-
-def front_armholes(mesh, sleeve_faces):
-    # Adjust the supplied guides within 15 mm so both mirrored rails snap to the torso.
-    controls = np.array([
-        (.23947, -.01344, 1.45506), (.24334, -.07195, 1.41015),
-        (.22123, -.10522, 1.36259), (.20064, -.10273, 1.30687),
-        (.18284, -.05937, 1.28368), (.18398, -.01981, 1.26234),
-    ])
-    mesh.calc_loop_triangles()
-    triangles = list(mesh.loop_triangles)
-    vertices = np.array([v.co[:] for v in mesh.vertices])
-    indices = np.array([tri.vertices[:] for tri in triangles])
-    surface = BVHTree.FromPolygons(vertices, indices, all_triangles=True)
-    adjacency = {}
-    for i, (a, b, c) in enumerate(indices):
-        for edge in ((a,b), (b,c), (c,a)):
-            adjacency.setdefault(tuple(sorted(edge)), []).append(i)
-    samples = list(catmull_rom(controls, np.arange(len(controls)),
-                               np.linspace(0, len(controls)-1, 40)))
-    lines = []
-    for sign, side in ((1, "Left"), (-1, "Right")):
-        hits = [surface.find_nearest(Vector((sign*x,y,z))) for x,y,z in samples]
-        if any(triangles[i].polygon_index in sleeve_faces for _,_,i,_ in hits):
-            raise ValueError(f"{side} armhole guide snapped onto a sleeve")
-        line = np.array([point[:] for point,_,_,_ in hits])
-        print(f"BLUE ARMHOLE {side} S {tuple(line[0].round(5).tolist())} "
-              f"A {tuple(line[-1].round(5).tolist())}", flush=True)
-        tangent = np.array([line[min(i+3, len(line)-1)]-line[max(i-3, 0)] for i in range(len(line))])
-        offsets = []
-        sections = []
-        previous = Vector((-sign,0,0))
-        for (point, normal, triangle, _), axis in zip(hits, tangent):
-            axis = Vector(axis)
-            across = normal.cross(axis).normalized()
-            if across.dot(previous) < 0:
-                across.negate()
-            previous = across
-            sections.append(list(cross_section(vertices, indices, adjacency, triangle,
-                                               np.array(point), np.array(axis), np.array(across))))
-            distance, coords = zip(*sections[-1])
-            offsets.append([np.interp(.035, distance, component) for component in np.array(coords).T])
-        knots = np.r_[np.arange(0, len(line), 4), len(line)-1]
-        inner = np.array(list(catmull_rom(np.array(offsets)[knots], knots, np.arange(len(line)))))
-        # Limit interpolation overshoot on the cloth while keeping the
-        # snapped knots fixed. Only the across-band spline tangents move.
-        span = inner[knots]-line[knots]
-        span /= np.linalg.norm(span, axis=1)[:,None]
-        basis = np.zeros((len(line), len(knots)))
-        for i, (start, end) in enumerate(zip(knots, knots[1:])):
-            t = np.arange(end-start)/(end-start)
-            basis[start:end,i] = (end-start)*t*(1-t)**2
-            basis[start:end,i+1] = -(end-start)*t*t*(1-t)
-        for _ in range(8):
-            width = strip_widths(sections, line, inner)
-            error = np.clip(width, .0322, .0378)-width
-            outside = error != 0
-            if not outside.any():
-                break
-            correction = np.linalg.lstsq(
-                np.vstack((basis[outside], .25*np.eye(len(knots)))),
-                np.r_[error[outside], np.zeros(len(knots))], rcond=None)[0]
-            inner += basis @ (span*correction[:,None])
-        width = strip_widths(sections, line, inner)
-        print(f"BLUE BAND {side} width min/max: {1000*width.min():.2f}/"
-              f"{1000*width.max():.2f} mm", flush=True)
-        if width.min() < .032 or width.max() > .038:
-            raise ValueError(f"{side} armhole band is outside 35 ± 3 mm")
-        lines.append((line, inner))
-    return lines
 
 
 def panel_density(bm, uv):
@@ -465,8 +611,7 @@ def unwrap(suit):
 
 def paint(suit):
     mesh = suit.data
-    sleeve_faces, cuff_edges = garment_seams(mesh)
-    bands = front_armholes(mesh, sleeve_faces)
+    sleeve_faces, cuff_edges, collar_ids, waist_pattern = garment_seams(mesh)
     island_ids = unwrap(suit)
     mesh.calc_loop_triangles()
     positions = np.array([v.co[:] for v in mesh.vertices])
@@ -508,7 +653,7 @@ def paint(suit):
     regular_sleeve = np.ones((size,size),bool)
     any_sleeve = np.zeros((size,size),bool)
     for field, inside in zip(samples, coverage):
-        colour, sleeve, regular = colour_field(field[inside], bands, cuff_edges)
+        colour, sleeve, regular = colour_field(field[inside], cuff_edges, waist_pattern)
         rgb[inside] += colour
         regular_sleeve[inside] &= regular
         any_sleeve[inside] |= sleeve
@@ -543,14 +688,20 @@ def paint(suit):
     nt.links.new(normal.outputs["Normal"], shader.inputs["Normal"])
     mesh.materials.clear()
     mesh.materials.append(mat)
-    return bands
+    # The replacement collar has its own facing. Remove the old folded
+    # pattern at its original seam so its free points cannot protrude.
+    bm=bmesh.new()
+    bm.from_mesh(mesh)
+    bmesh.ops.delete(bm,geom=[f for f in bm.faces if f.index in collar_ids],context="FACES")
+    bm.to_mesh(mesh)
+    bm.free()
 
 
-def colour_field(field, bands, cuff_edges):
+def colour_field(field, cuff_edges, waist_pattern):
     x,y,z,sleeve = field.T
     a = abs(x)
     sleeve = sleeve.astype(bool)
-    hem = .855 + .003*np.cos(2*np.arctan2(x,-y))
+    hem = .969 + .003*np.cos(2*np.arctan2(x,-y))
     pants = (z<hem)&~sleeve
     front = y<-.025
     # Colours here are dye swatches in sRGB. the generated byte image stores the same sRGB bytes.
@@ -561,10 +712,9 @@ def colour_field(field, bands, cuff_edges):
     cap = 1.408 + .45*(a-.20)
     sleeve_yoke = 1.352+.015*(1-np.minimum(a/.20,1)**2)+.006*(y>0)
     sleeve_cap = sleeve & (z>sleeve_yoke) & (z>cap)
-    ink((~sleeve & (((y<0)&(z>1.360)) | ((y>0)&(z>1.330)))) | sleeve_cap,[60,64,69])
+    seam = np.interp(y, (-.045, .045), (1.360, 1.330))
+    ink((~sleeve & (z>seam)) | sleeve_cap,[60,64,69])
     ink((y>0)&~sleeve&(abs(z-1.330)<.0015),[182,185,185])
-    collar = (a<.100)&(z>1.431+.40*a)
-    ink(collar,[52,55,60])
     band = (z>=hem)&(z<hem+.040)&~sleeve
     ink(band&(abs(z-hem-.036)<.0015),[86,89,92])
     cuff = np.zeros(len(z), dtype=bool)
@@ -582,9 +732,10 @@ def colour_field(field, bands, cuff_edges):
     flap = 1.323+.14*abs(x-.086)
     ink(chest&(z>flap-.002)&(z<1.353),[56,60,65])
     ink(chest&((x-.087)**2+(z-1.337)**2<.005**2),[35,37,39])
-    slit = a-(.105+.22*(z-.958))
-    ink(front&(abs(slit)<.006)&(z>.953)&(z<1.085),[86,89,92])
-    ink(front&(abs(slit)<.0018)&(z>.957)&(z<1.082),[46,49,51])
+    pocket_z=z-np.interp(np.arctan2(x,-y),*waist_pattern,period=math.tau)-.040
+    slit = a-(.105+.22*pocket_z)
+    ink(front&(abs(slit)<.006)&(pocket_z>0)&(pocket_z<.126),[86,89,92])
+    ink(front&(abs(slit)<.0018)&(pocket_z>.003)&(pocket_z<.123),[46,49,51])
     zipline = front&~pants&(z<1.449)
     ink(zipline&(a<.0055),[46,49,52])
     ink(zipline&(a<.0017),[121,124,124])
@@ -593,32 +744,6 @@ def colour_field(field, bands, cuff_edges):
     ink(pants & front & (abs(a-(.126+.30*(z-.85)))<.0028)&(z>.835),[20,21,22])
     loop = pants & (abs(a-.107)<.006)&(z>.908)&front
     ink(loop,[48,49,49])
-    for outer, inner in bands:
-        bounds = np.vstack((outer, inner))
-        candidate = (~sleeve & (y<-.005) &
-                     np.all(field[:,:3] >= bounds.min(axis=0)-.012, axis=1) &
-                     np.all(field[:,:3] <= bounds.max(axis=0)+.012, axis=1))
-        points = field[candidate,:3]
-        across = inner-outer
-        tangent = np.gradient(outer, axis=0)
-        planes = tangent - across*(np.sum(tangent*across, axis=1) /
-                                  np.sum(across*across, axis=1))[:,None]
-        planes /= np.linalg.norm(planes, axis=1)[:,None]
-        band = np.zeros(len(points), dtype=bool)
-        start = (points-outer[0]) @ planes[0]
-        for i in range(len(outer)-1):
-            end = (points-outer[i+1]) @ planes[i+1]
-            # Adjacent frames share the same crossbar plane, including the
-            # two square end caps. Supersampling is done in the UV atlas.
-            rows = np.flatnonzero((start >= 0) & (end < 0))
-            f = (start[rows]/(start[rows]-end[rows]))[:,None]
-            delta = points[rows] - (outer[i]+f*(outer[i+1]-outer[i]))
-            span = across[i]+f*(across[i+1]-across[i])
-            u = np.sum(delta*span, axis=1)/np.sum(span*span, axis=1)
-            height = np.linalg.norm(delta-u[:,None]*span, axis=1)
-            band[rows] |= (u >= 0) & (u <= 1) & (height < .022)
-            start = end
-        rgb[np.flatnonzero(candidate)[band]] = [42,85,200]
     return rgb, sleeve, sleeve & ~cuff & ~sleeve_cap
 
 

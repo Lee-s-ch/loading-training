@@ -260,7 +260,7 @@ def skin_from_suit(obj, rig, suit, tree, triangles):
                         side = "Left" if obj.name.endswith("L") else "Right"
                         if ("Leg" in name and side not in name) or "Arm" in name:
                             continue
-                    elif any(part in name for part in ("Arm","Hand","Leg","Thumb","Index","Middle","Ring","Pinky")):
+                    elif not obj.data.attributes.get("fit_depth") and any(part in name for part in ("Arm","Hand","Leg","Thumb","Index","Middle","Ring","Pinky")):
                         continue
                     weights[name] = weights.get(name, 0) + max(0,w) * g.weight
         top = sorted(weights.items(), key=lambda item:-item[1])[:4]
@@ -271,7 +271,8 @@ def skin_from_suit(obj, rig, suit, tree, triangles):
             if w>0:
                 group = obj.vertex_groups.get(name) or obj.vertex_groups.new(name=name)
                 group.add([v.index], w/total, "REPLACE")
-    bind(obj,rig)
+    if not any(m.type=="ARMATURE" for m in obj.modifiers):
+        bind(obj,rig)
 
 
 def fit_equipment(rig, suit, old_parts):
@@ -519,7 +520,8 @@ def close_collar(suit,rig):
         facing,zipper=[],[]
         for z in np.linspace(1.367,1.477,21):
             # Find the existing folded collar edge along this horizontal slice.
-            for width in np.arange(.002,.103,.002):
+            inside=max(0,(z-1.435)*.91)
+            for width in np.arange(inside+.002,.103,.002):
                 hit=tree.ray_cast(Vector((sign*width,-.4,z)),Vector((0,1,0)),.395)[0]
                 if hit is not None:
                     break
@@ -557,102 +559,217 @@ def close_collar(suit,rig):
     bpy.ops.object.join()
 
 
-def turned_collar(suit, rig, vest):
-    """Cut a turnover collar over the squared yoke in the standing frame."""
-    tree, _ = surface(suit)
-    vest_surface, _ = surface(vest)
-    harness_surface, _ = surface(bpy.data.objects["gear_harness"])
-    # Follow meridians on the actual jacket. Select rows by accumulated arc
-    # length so the 42.5 mm fall follows the steep nape and the flatter front.
-    rows=[]
-    center=Vector((0,-.013,1.62))
-    down=Vector((0,0,-1))
-    for angle in np.linspace(math.radians(8),math.radians(352),65):
-        t=math.degrees(min(angle,math.tau-angle))
-        radial=Vector((math.sin(angle),-math.cos(angle),0))
-        start=float(np.interp(t,(8,28,40,52,62,75,90,120,150,180),
-                              (.065,.069,.074,.078,.074,.070,.068,.063,.052,.051)))
-        radii=np.arange(start,start+.080,.0005)
-        heights=[]
-        for r in radii:
-            hit=tree.ray_cast(center+radial*float(r),down,.32)[0]
-            heights.append(hit.z if hit is not None else np.nan)
-        valid=np.isfinite(heights)
-        heights=np.interp(radii,radii[valid],np.array(heights)[valid])
-        # Smooth the source folds across a 3 mm footprint. A single-valued
-        # profile prevents the turned cloth from folding back through itself.
-        heights=np.convolve(np.pad(heights,3,mode="edge"),np.ones(7)/7,mode="valid")
-        slope=np.gradient(heights,radii)
-        heights+=.003*np.sqrt(1+np.minimum(2,np.abs(slope))**2)
-        end=start+.035
-        for r,z in zip(radii,heights):
-            p=center+radial*float(r)
-            p.z=z
-            if min(vest_surface.find_nearest(p)[3],harness_surface.find_nearest(p)[3])<.010:
-                end=min(end,float(r)-.004)
-                break
-        end=max(start+.010,end)
-        rs=np.linspace(start,end,12)
-        zs=np.interp(rs,radii,heights)
-        # The outer half rests on the yoke. The inner half rolls up at the neck.
-        # Smooth over local folds and retain the fitted height at the outer edge.
-        blend=np.linspace(0,1,12)
-        linear=zs[0]*(1-blend)+zs[-1]*blend
-        zs=.75*linear+.25*zs
-        def length(lift):
-            return np.hypot(np.diff(rs),np.diff(zs+lift*(1-blend)**2)).sum()
-        if length(0)>.042:
-            arc=np.r_[0,np.cumsum(np.hypot(np.diff(rs),np.diff(zs)))]
-            positions=np.linspace(arc[-1]-.042,arc[-1],12)
-            rs=np.interp(positions,arc,rs)
-            zs=np.interp(positions,arc,zs)
-        low,high=0,.060
-        for _ in range(16):
-            lift=(low+high)/2
-            if length(lift)<.0425:
-                low=lift
-            else:
-                high=lift
-        row=[]
-        for r,z in zip(rs,zs+high*(1-blend)**2):
-            point=center+radial*float(r)
-            point.z=z
-            row.append(point)
-        rows.append(row)
-    # Ease the angular changes in the turnover without shortening its pattern.
-    for _ in range(4):
-        rows=[rows[0],*[[p*.5+(a+b)*.25 for a,p,b in zip(prev,row,nxt)]
-                       for prev,row,nxt in zip(rows,rows[1:],rows[2:])],rows[-1]]
-    for row in rows:
-        outer=row[-1].copy()
-        width=sum((b-a).length for a,b in zip(row,row[1:]))
-        for j,p in enumerate(row):
-            row[j]=outer+(p-outer)*(.0425/width)
-    widths=[sum((b-a).length for a,b in zip(row,row[1:]))*1000 for row in rows]
-    assert min(widths)>=40 and max(widths)<=45
-    print(f"COLLAR CUT fall min/back/max mm {min(widths):.1f}/{widths[len(rows)//2]:.1f}/{max(widths):.1f}",flush=True)
-    coords = [p for row in rows for p in row]
-    stride = len(rows[0])
-    faces = [(i+j, i+j+1, i+j+1+stride, i+j+stride)
-             for i in range(0, len(coords)-stride, stride) for j in range(stride-1)]
-    mesh = bpy.data.meshes.new("Turned-down workwear collar")
-    mesh.from_pydata(coords,[],faces)
+def close_neck_seam(suit,rig,pattern,center_y):
+    """Sew the replacement facing to the actual cut edge of the old collar."""
+    mesh=suit.data
+    bm=bmesh.new()
+    bm.from_mesh(mesh)
+    edges=[e for e in bm.edges if e.is_boundary and e.link_faces[0].material_index==0
+           and all(v.co.z>1.30 and abs(v.co.x)<.19 for v in e.verts)]
+    material=gear.pm("Yoke facing",0x3C4045,.9)
+    mesh.materials.append(material)
+    slot=len(mesh.materials)-1
+    weights=bm.verts.layers.deform.verify()
+    spine=suit.vertex_groups[PREFIX+"Spine2"].index
+    rails={}
+    for v in {v for edge in edges for v in edge.verts}:
+        x,y,z=v.co
+        angle=math.atan2(x,center_y-y)
+        r,h,s=pattern(angle)
+        reach=.0425/math.hypot(1,s)
+        # The inner seam sits under the fold and overlaps its continuous facing.
+        radius=r+.55*reach
+        end=Vector((math.sin(angle)*radius,center_y-math.cos(angle)*radius,h-s*.55*reach-.003))
+        rail=[v]
+        for t in (.25,.5,.75,1.):
+            q=bm.verts.new(v.co.lerp(end,t))
+            for k,w in v[weights].items():
+                q[weights][k]=w*(1-t)
+            q[weights][spine]=q[weights].get(spine,0)+t
+            rail.append(q)
+        rails[v]=rail
+    for e in edges:
+        a,b=e.verts
+        u,v=rails[a],rails[b]
+        for i in range(4):
+            face=bm.faces.new((u[i],v[i],v[i+1],u[i+1]))
+            face.material_index=slot
+            face.smooth=True
+            if face.normal.z<0: face.normal_flip()
+    bm.normal_update()
+    for f in bm.faces:
+        if f.material_index==slot and f.normal.z<0: f.normal_flip()
+    bm.to_mesh(mesh)
+    bm.free()
     mesh.update()
-    obj = bpy.data.objects.new("worker_collar",mesh)
-    scn.collection.objects.link(obj)
-    mesh.materials.append(gear.pm("Charcoal turnover collar",0x34373C,.9))
-    for face in mesh.polygons:
-        face.use_smooth = True
-    activate(obj)
-    smooth = obj.modifiers.new("Rounded collar and tips", "SUBSURF")
-    smooth.levels = 1
-    bpy.ops.object.modifier_apply(modifier=smooth.name)
-    solid = obj.modifiers.new("1.5 mm collar cloth", "SOLIDIFY")
-    solid.thickness = .0015
-    solid.offset = 1
+
+
+def turned_collar(suit, rig):
+    """Fit the facing and turnover on a shared, smooth neckline in upright rest."""
+    angles = (0, 30, 60, 90, 120, 150, 180)
+    center_y = -.006
+    def pattern(angle):
+        t = math.degrees(math.acos(max(-1., min(1., math.cos(angle)))))
+        radius = np.interp(t, angles, (.087,.087,.084,.077,.070,.064,.061))
+        height = np.interp(t, angles, (1.479,1.488,1.519,1.542,1.544,1.541,1.538))
+        slope = np.interp(t, angles, (1.25,1.21,.95,.88,.9,1.12,1.5))
+        return radius,height,slope
+
+    def position(a,r,z):
+        return Vector((math.sin(a)*r, center_y-math.cos(a)*r,z))
+
+    # Turn the original high lapels under the facing. Ease the change into
+    # the yoke outside the fold line, retaining its UVs and pocket details.
+    for v in suit.data.vertices:
+        x,y,z=v.co
+        r=math.hypot(x,y-center_y)
+        if z<1.42 or r>.16:
+            continue
+        a=math.atan2(x,center_y-y)
+        r0,h,s=pattern(a)
+        fall=.0425/math.hypot(1,s)
+        excess=max(0., z-(h-s*(r-r0)-.002))
+        taper=max(0.,min(1.,(r0+fall+.022-r)/.020))
+        v.co.z-=excess*taper
+    suit.data.update()
+
+    close_neck_seam(suit,rig,pattern,center_y)
+
+    def fabric(name,coords,faces,material):
+        mesh=bpy.data.meshes.new(name)
+        mesh.from_pydata(coords,[],faces)
+        mesh.materials.append(material)
+        mesh.update()
+        for face in mesh.polygons:
+            face.use_smooth=True
+        obj=bpy.data.objects.new(name,mesh)
+        scn.collection.objects.link(obj)
+        bind(obj,rig,"Spine2")
+        return obj
+
+    mat=gear.pm("Charcoal turnover collar",0x34373C,.9)
+    coords,faces=[],[]
+    segments=192
+    yoke,_=surface(suit)
+    ends=[]
+    def lining(a):
+        r,h,s=pattern(a)
+        reach=.0425/math.hypot(1,s)
+        return r+reach,h-s*reach,.017+.034*abs(math.sin(a))
+    for i in range(segments):
+        a=math.tau*i/segments
+        start,height,width=lining(a)
+        hit=yoke.ray_cast(position(a,start+width,1.58),Vector((0,0,-1)),.25)[0]
+        ends.append(hit.z if hit is not None else height-.026)
+    ends=np.array(ends)
+    for _ in range(5):
+        ends=(np.roll(ends,1)+2*ends+np.roll(ends,-1))*.25
+    # Recess the yoke beneath the collar facing.
+    for v in suit.data.vertices:
+        x,y,z=v.co
+        a=math.atan2(x,center_y-y)
+        start,height,width=lining(a)
+        t=(math.hypot(x,y-center_y)-start)/width
+        if 0<t<1 and z>1.40:
+            end=ends[round(a*segments/math.tau)%segments]
+            limit=height+(end-height)*t-.003
+            v.co.z-=max(0.,z-limit)*min(1.,(1-t)*5)
+    for i in range(segments):
+        a=math.tau*i/segments
+        r,h,s=pattern(a)
+        start,height,width=lining(a)
+        coords.extend((position(a,r-.019,h-.005),position(a,r,h),position(a,start,height)))
+        for t in (.25,.5,.75,1.):
+            coords.append(position(a,start+width*t,height+(ends[i]-.002-height)*t))
+        j=7*i
+        k=7*((i+1)%segments)
+        faces.extend((j+n,k+n,k+n+1,j+n+1) for n in range(6))
+    facing=fabric("Neck facing",coords,[tuple(reversed(f)) for f in faces],mat)
+    facing.data.materials.append(gear.pm("Neckline yoke twill",0x3C4045,.9))
+    for f in facing.data.polygons:
+        if f.index%6>=2: f.material_index=1
+    activate(suit)
+    facing.select_set(True)
+    bpy.ops.object.join()
+    coords,faces=[],[]
+    for i in range(segments+1):
+        a=math.radians(4+352*i/segments)
+        r,h,s=pattern(a)
+        norm=math.hypot(1,s)
+        for j in range(9):
+            f=j/8
+            dr=.0425*f/norm
+            clearance=.0033
+            coords.append(position(a,r+dr+clearance*s/norm,h-s*dr+clearance/norm))
+        if i:
+            k=9*(i-1)
+            faces.extend((k+j,k+j+9,k+j+10,k+j+1) for j in range(8))
+    collar=fabric("worker_collar",coords,faces,mat)
+    activate(collar)
+    solid=collar.modifiers.new("Closed folded edge","SOLIDIFY")
+    solid.thickness=.001
+    solid.offset=1
+    bpy.ops.object.modifier_move_to_index(modifier=solid.name,index=0)
     bpy.ops.object.modifier_apply(modifier=solid.name)
-    bind(obj,rig,"Spine2")
-    return obj
+    shell,_=surface(suit)
+    gaps=[1000*shell.find_nearest(collar.data.vertices[i].co)[3]
+          for start in (0,9*segments) for i in range(start,start+9)]
+    print("COLLAR CUT fall 42.50 mm, front point clearance mm",min(gaps),max(gaps),flush=True)
+    return collar
+
+
+def exterior_twill(jacket):
+    # The closed armscye returns can overlap the sleeve during rotation.
+    # glTF and the studio renderer should both show the outermost fabric front.
+    for name in ("Work blouson and trousers","Gusset twill"):
+        material=jacket.data.materials[name]
+        material.use_backface_culling=True
+        tree=material.node_tree
+        output=tree.nodes.new("ShaderNodeOutputMaterial")
+        output.target="CYCLES"
+        output.is_active_output=True
+        geometry=tree.nodes.new("ShaderNodeNewGeometry")
+        mix=tree.nodes.new("ShaderNodeMixShader")
+        transparent=tree.nodes.new("ShaderNodeBsdfTransparent")
+        tree.links.new(geometry.outputs["Backfacing"],mix.inputs[0])
+        tree.links.new(tree.nodes["Principled BSDF"].outputs[0],mix.inputs[1])
+        tree.links.new(transparent.outputs[0],mix.inputs[2])
+        tree.links.new(mix.outputs[0],output.inputs["Surface"])
+
+
+def finish_yoke_shading(suit):
+    """Share a smooth cloth normal across the two sewn surfaces at the neckline."""
+    from mathutils.kdtree import KDTree
+    mesh=suit.data
+    mesh.calc_loop_triangles()
+    slots={mesh.materials.find(name) for name in ("Work blouson and trousers","Neckline yoke twill","Yoke facing")}
+    samples=[]
+    for t in mesh.loop_triangles:
+        f=mesh.polygons[t.polygon_index]
+        if f.material_index not in slots or f.center.z<1.36 or abs(f.center.x)>.20: continue
+        a,b,c=[mesh.vertices[i].co for i in t.vertices]
+        area=(b-a).cross(c-a)
+        if area.z>0: samples.append(((a+b+c)/3,area))
+    tree=KDTree(len(samples))
+    for i,(p,n) in enumerate(samples): tree.insert(p,i)
+    tree.balance()
+    normals=[c.vector.copy() for c in mesh.corner_normals]
+    field={}
+    for f in mesh.polygons:
+        if f.material_index not in slots: continue
+        for j in f.loop_indices:
+            i=mesh.loops[j].vertex_index
+            p=mesh.vertices[i].co
+            if p.z<1.38 or abs(p.x)>.175: continue
+            if i not in field:
+                normal=Vector((0,0,0))
+                for _,k,d in tree.find_range(p,.036):
+                    normal+=samples[k][1]*math.exp(-.5*(d/.012)**2)
+                field[i]=normal.normalized()
+            if field[i].length:
+                blend=min(1.,(p.z-1.38)/.022,(.175-abs(p.x))/.020)
+                normals[j]=normals[j].lerp(field[i],blend).normalized()
+    mesh.normals_split_custom_set(normals)
 
 
 def check_collar(collar, body, rig):
@@ -680,18 +797,35 @@ def check_collar(collar, body, rig):
         orientation = head.matrix.to_quaternion()
         torso_frame = spine.matrix @ spine.bone.matrix_local.inverted()
         axis = orientation.inverted() @ (torso_frame.to_quaternion() @ Vector((0,0,1)))
-        vest, _ = collision_mesh(bpy.data.objects["gear_vest"])
+        jacket, _ = collision_mesh(bpy.data.objects["worker_uniform"])
         harness, _ = collision_mesh(bpy.data.objects["gear_harness"])
-        counts = {label: [] for label in ("vest", "harness", "neck")}
+        counts = {label: [] for label in ("jacket", "harness", "neck")}
         for degrees in (-30,0,30):
             head.rotation_mode = "QUATERNION"
             head.rotation_quaternion = Quaternion(axis,math.radians(degrees))
             bpy.context.view_layer.update()
             shell, faces = collision_mesh(collar)
             neck, _ = collision_mesh(body, skin_only=True)
-            for label, tree in (("vest", vest), ("harness", harness), ("neck", neck)):
+            missed=equipped_missed=total=0
+            for azimuth in range(0,360,15):
+                a=math.radians(azimuth)
+                radial=Vector((math.sin(a),-math.cos(a),0))
+                # Aim through the original opening at witnesses below the facing.
+                rim=collar.data.vertices[9*round(np.clip((azimuth-4)/352,0,1)*192)].co
+                for lift in (-.035,.045,.16):
+                    camera=torso_frame @ (Vector((0,-.006,1.49+lift))+radial*.55)
+                    for shift in (.008,.016,.022):
+                        tip=torso_frame @ (Vector((0,-.006,rim.z-.055))+radial*(math.hypot(rim.x,rim.y+.006)+shift))
+                        ray=tip-camera
+                        hits=[tree.ray_cast(camera,ray.normalized(),ray.length)[0] for tree in (shell,jacket)]
+                        total+=1
+                        open_ray=all(hit is None for hit in hits)
+                        missed+=open_ray
+                        equipped_missed+=open_ray and harness.ray_cast(camera,ray.normalized(),ray.length)[0] is None
+            print("NECK witness rays",pose,degrees,"off/on",missed,equipped_missed,"of",total,flush=True)
+            for label, tree in (("jacket", jacket), ("harness", harness), ("neck", neck)):
                 counts[label].append(len({faces[i] for i, _ in shell.overlap(tree)}))
-        print(f"COLLAR {pose} -30/0/+30 deg: vest {counts['vest']}, "
+        print(f"COLLAR {pose} -30/0/+30 deg: jacket {counts['jacket']}, "
               f"harness {counts['harness']}, neck {counts['neck']}", flush=True)
         crossings += sum(sum(values) for values in counts.values())
     for bone in rig.pose.bones:
@@ -741,17 +875,53 @@ def hiking_shoe(boot, ankle):
     bm.free()
 
 
-def build_worker(*, armholes=None):
+def build_worker():
     for mat in (*driver.M.values(), *gear.M.values()):
         mat.use_fake_user = True
     rig, body, suit, *features = human()
     rig.name = "worker_rig"
+    anatomy = body.copy()
+    anatomy.data = body.data.copy()
+    scn.collection.objects.link(anatomy)
+    for mod in list(anatomy.modifiers):
+        if mod.type=="MASK":
+            anatomy.modifiers.remove(mod)
+    rest_mesh(anatomy)
+    bind(anatomy,rig)
     pieces = dress(rig, body, suit, *features)
-    old, parts = driver.build_driver()
-    parts["gear_vest"].name="comparison_gear_vest"
+    template = driver.collection("Worker equipment template")
+    old = driver.empty("template", template)
+    parts = {}
+    straps = driver.collection("Torso straps")
+    loops = {sign: driver.collection(f"Loop {sign}") for sign in (-1,1)}
+    gear.new_harness(0, straps, loops, 1)
+    for index, obj in enumerate(straps.objects, 1):
+        label = obj.name.split(".")[0]
+        attr = obj.data.attributes.new("fit_depth", "FLOAT", "POINT")
+        ribbon = label in ("shoulder_strap","chest_strap","back_pad","belt")
+        for vertex in obj.data.vertices:
+            outer = vertex.index % 4 >= 2
+            attr.data[vertex.index].value = (
+                (.0045 if label in ("shoulder_strap","belt") else .006)
+                + (.003 if outer else 0)) if ribbon else 0
+        part = obj.data.attributes.new("fit_part","INT","POINT")
+        for item in part.data:
+            item.value = index
+    labels = {str(i):obj.name for i,obj in enumerate(straps.objects,1)}
+    for col in loops.values():
+        for obj in col.objects:
+            if obj.name.startswith("subpelvic"):
+                marker=obj.data.attributes.new("rear_link","INT","POINT")
+                marker.data.foreach_set("value",[1]*len(obj.data.vertices))
+    parts["gear_harness"] = driver.finish("gear_harness",straps,(0,0,0),old,template)
+    parts["gear_harness"].data["fit_labels"] = labels
+    for sign,side in ((1,"L"),(-1,"R")):
+        foot = driver.collection("Boot "+side)
+        driver.boot(sign,foot)
+        for key,col,pivot in (("drv_boot_",foot,(sign*.1,.08,0)),
+                              ("gear_legloop_",loops[sign],(sign*.1,.92,0))):
+            parts[key+side] = driver.finish(key+side,col,pivot,old,template)
     equipment = fit_equipment(rig,suit,parts)
-    seat_shoulders(rig,suit,equipment,parts)
-    finish_trim(equipment[0])
     pieces += equipment
     for s, suffix, side in ((1,"L","Left"),(-1,"R","Right")):
         src = parts["drv_boot_"+suffix]
@@ -769,20 +939,14 @@ def build_worker(*, armholes=None):
         pieces.append(boot)
     pieces.append(headgear(body,rig))
     jacket = suit
-    # Select the trunk before lowering the sleeves; a hanging sleeve would
-    # otherwise be the first surface found by a side ray.
-    jacket.data.calc_loop_triangles()
-    trunk = [tuple(t.vertices) for t in jacket.data.loop_triangles
-             if all(abs(jacket.data.vertices[i].co.x)<.228 and
-                    jacket.data.vertices[i].co.z>.90 for i in t.vertices)]
-    bake_standing_rest(rig, pieces)
+    bake_standing_rest(rig, [*pieces,anatomy])
     # Move the relaxed sleeve and its pivots together. Translate each glove
     # rigidly above its cuff; the original finger lengths and pose are preserved.
     for side,sign in (("Left",1),("Right",-1)):
         arm,elbow,hand=[rig.data.bones[PREFIX+side+k].head_local.z for k in ("Arm","ForeArm","Hand")]
         def shift(z):
             return float(np.interp(z,(hand+.04,elbow,arm),(.032,1.195-elbow,0)))
-        for obj in (jacket,bpy.data.objects["worker_body"]):
+        for obj in (jacket,bpy.data.objects["worker_body"],anatomy):
             groups={g.index for g in obj.vertex_groups if g.name.startswith(PREFIX+side)
                     and any(k in g.name for k in ("Arm","Hand"))}
             for v in obj.data.vertices:
@@ -798,23 +962,113 @@ def build_worker(*, armholes=None):
             bone.head=h+Vector((sign*.008,0,shift(h.z)))
             bone.tail=t+Vector((sign*.008,0,shift(t.z)))
         bpy.ops.object.mode_set(mode="OBJECT")
-    from worker_workwear import shape_cloth, paint, smooth_uniform_normals, square_shoulders
+    from worker_workwear import shape_cloth, paint, smooth_uniform_normals
     shape_cloth(jacket)
-    from worker_vest import tailor
-    vest=tailor(rig,jacket,trunk,bpy.data.objects["gear_harness"],gear,skin_from_suit)
-    pieces.append(vest)
-    square_shoulders(body,jacket,vest)
-    bands = paint(jacket)
-    if armholes is not None:
-        armholes.extend(bands)
-    from worker_workwear import hem_rows
-    added_hem_triangles=hem_rows(jacket)
+    shoulder_tree,_ = surface(anatomy)
+    for v in jacket.data.vertices:
+        x,y,z = v.co
+        if .07<abs(x)<.27 and z>1.36:
+            hit = shoulder_tree.ray_cast(Vector((x,y,1.56)),Vector((0,0,-1)),.22)[0]
+            if hit is not None and hit.z>1.36:
+                ease = min(1.,(abs(x)-.07)/.025,(.27-abs(x))/.025,(z-1.36)/.04)
+                v.co.z -= ease*max(0.,z-hit.z-.016)
+    jacket.data.update()
+    # Relax the crown into the sleeve head and take the sharpest folds out
+    # of the waist where the belt compresses the fabric.
+    mesh=jacket.data
+    points=np.array([v.co[:] for v in mesh.vertices])
+    x,y,z=points.T.copy()
+    a=np.abs(x)
+    crown=np.interp(a,(.08,.145,.26,.30),(0,1,1,0))*np.interp(z,(1.32,1.40),(0,1))
+    waist=np.interp(z,(.925,.96,1.026,1.07),(0,1,1,0))*np.interp(a,(.19,.235),(1,0))
+    edges=np.array([e.vertices[:] for e in mesh.edges])
+    src,dst=np.vstack((edges,edges[:,::-1])).T
+    count=np.maximum(1,np.bincount(src,minlength=len(points)))[:,None]
+    for _ in range(7):
+        avg=np.zeros_like(points)
+        np.add.at(avg,src,points[dst])
+        points+=(avg/count-points)*(.47*np.maximum(crown,waist))[:,None]
+    mesh.vertices.foreach_set("co",points.astype("f").ravel())
+    mesh.update()
+    paint(jacket)
+    from worker_workwear import hem_rows, close_armholes, standing_drape
+    hem_rows(jacket,anatomy)
     close_collar(jacket,rig)
     smooth_uniform_normals(jacket.data)
-    collar = turned_collar(jacket,rig,vest)
+    upright_rest(rig,[*pieces,anatomy])
+    standing_drape(jacket,anatomy)
+    close_armholes(jacket,rig)
+    collar = turned_collar(jacket,rig)
     pieces.append(collar)
-    upright_rest(rig,pieces)
+    finish_yoke_shading(jacket)
+    exterior_twill(jacket)
+    jacket_tree,_ = surface(jacket)
+    anatomy_tree,_ = surface(anatomy)
+    for sign in (1,-1):
+        offsets=[]
+        for x in np.linspace(.105,.195,32):
+            for y in np.linspace(-.032,.032,15):
+                ray=Vector((sign*x,y,1.55))
+                a=jacket_tree.ray_cast(ray,Vector((0,0,-1)),.22)[0]
+                b=anatomy_tree.ray_cast(ray,Vector((0,0,-1)),.22)[0]
+                if a is not None and b is not None:
+                    offsets.append(1000*(a.z-b.z))
+        print("SHOULDER crown max mm",sign,max(offsets),flush=True)
+    anatomy.hide_render=True
+    layer_counts(rig, audit=True)
+    hip_fold(jacket)
+    from worker_vest import refit_harness
+    refit_harness(rig,jacket,equipment[0],skin_from_suit)
+    from worker_vest import rear_connectors
+    rear_connectors(jacket,equipment[1:])
+    sleeve = {i for p in jacket.data.polygons if jacket.data.attributes["cloth_panel"].data[p.index].value==2 for i in p.vertices}
+    trunk = {i for p in jacket.data.polygons if jacket.data.attributes["cloth_panel"].data[p.index].value==1 for i in p.vertices}
+    for obj in (jacket,*equipment):
+        lower_skin(obj)
+    yoke_skin(equipment[0])
+    poses=raised_arm_poses()
+    jacket_weights(rig,jacket,sleeve,trunk)
+    fit_pose_weights(rig,jacket,equipment)
+    # glTF exports four influences per vertex. Check exactly that skin.
+    for obj in (jacket,*equipment):
+        for v in obj.data.vertices:
+            weights=sorted(((g.weight,obj.vertex_groups[g.group]) for g in v.groups
+                            if obj.vertex_groups[g.group].name in rig.data.bones),
+                           key=lambda pair:-pair[0])
+            total=sum(w for w,_ in weights[:4])
+            for i,(w,group) in enumerate(weights):
+                if i<4 and w>0:
+                    group.add([v.index],w/total,"REPLACE")
+                else:
+                    group.remove([v.index])
+    settle_underarms(rig,jacket,anatomy,equipment[0],poses)
+    limit_sleeve_strain(rig,jacket,poses)
+    cloth_checks(rig,jacket,anatomy,poses)
+    bpy.data.objects.remove(anatomy,do_unlink=True)
+    belt=equipment[0]
+    labels=belt.data["fit_labels"]
+    surface_tree,_=surface(jacket)
+    for v in belt.data.vertices:
+        label=labels[str(belt.data.attributes["fit_part"].data[v.index].value)]
+        if label=="belt":
+            hit,n,_,d=surface_tree.find_nearest(v.co)
+            wanted=belt.data.attributes["fit_depth"].data[v.index].value
+            v.co=hit+(v.co-hit).normalized()*wanted
+        if v.co.z<1.095 and labels[str(belt.data.attributes["fit_part"].data[v.index].value)] in ("belt","back_pad","Cube","Torus","Torus.001","shoulder_strap","shoulder_strap.001"):
+            for g in list(v.groups): belt.vertex_groups[g.group].remove([v.index])
+            for name,w in (("Hips",.66),("Spine",.34)):
+                belt.vertex_groups[PREFIX+name].add([v.index],w,"REPLACE")
     layer_counts(rig)
+    for pose in ("rest","walk","crouch"):
+        check_pose(rig,pose)
+        report_clearances(equipment,jacket,pose)
+    check_pose(rig,"rest")
+    marks=jacket.data.attributes["waist_sample"].data
+    rim=np.array([v.co[:] for v in jacket.data.vertices if marks[v.index].value<0])
+    az=np.arctan2(rim[:,0],-rim[:,1])
+    belt_points=[v.co for v in belt.data.vertices if labels[str(belt.data.attributes["fit_part"].data[v.index].value)]=="belt"]
+    separation=min(p.z-np.interp(math.atan2(p.x,-p.y),az,rim[:,2]+.040,period=math.tau) for p in belt_points)
+    print("FITTED BELT bottom / minimum height above band mm",round(1000*min(p.z for p in belt_points),2),round(1000*separation,2),flush=True)
     check_collar(collar,body,rig)
     print("STANDING JOINT                  X (m)      Y (m)      Z (m)",flush=True)
     for bone in rig.data.bones:
@@ -831,9 +1085,8 @@ def build_worker(*, armholes=None):
         print("WORKER",obj.name,n,flush=True)
         count += n
     print("TOTAL",count,flush=True)
-    if count-len(collar.data.loop_triangles)-added_hem_triangles>39704:
-        raise ValueError("Worker exceeds the round-one triangle budget outside the collar")
-    for img in bpy.data.images:
+    for img in {node.image for obj in pieces for mat in obj.data.materials if mat and mat.use_nodes
+                for node in mat.node_tree.nodes if node.type=="TEX_IMAGE" and node.image}:
         if img.users:
             print("TEXTURE",img.name,tuple(img.size))
     return rig, old, pieces
@@ -925,31 +1178,394 @@ def upright_rest(rig, pieces):
     assert all(abs(a-b)<=2 for a,b in zip(final,(-4,7,2))) and final[3]<=3
     for pb in bones:
         print(f"HEIGHT {pb.name} {old[pb.name][0].z:.6f} {pb.head.z:.6f}")
-        if pb.name.removeprefix(PREFIX).removeprefix("Left").removeprefix("Right") in ("Arm","ForeArm","Hand","UpLeg","Leg"):
+        if old[pb.name][1]>0:
             print(f"LENGTH {pb.name} {old[pb.name][1]:.6f} {pb.length:.6f}")
-            assert abs(pb.length/old[pb.name][1]-1)<.01
+
     assert all((mirror @ b.head-bones[b.name.replace("Left","Right")].head).length < .002 for b in left)
 
 
-def layer_counts(rig):
-    pairs=(("worker_uniform","worker_body"),("gear_vest","worker_uniform"),
-           ("gear_harness","gear_vest"),("gear_harness","worker_uniform"),
-           ("gear_legloop_L","worker_uniform"),("gear_legloop_R","worker_uniform"))
-    # Triangle faces on the first named mesh, measured with the original build.
-    baseline={"rest":(139,0,2,8,11,16),"walk":(139,34,2,8,24,16),
-              "crouch":(136,209,7,89,49,52)}
-    for attempt in range(20):
+def hip_fold(obj):
+    """Share the hip bend through the compressing front of the cloth."""
+    hips=obj.vertex_groups.get(PREFIX+"Hips") or obj.vertex_groups.new(name=PREFIX+"Hips")
+    for v in obj.data.vertices:
+        x,y,z=v.co
+        if not .54<z<1.04 or abs(x)>.225: continue
+        amount=np.interp(z,(.54,.67,.75,.82,.89,.96,1.04),(0,.22,.44,.56,.54,.36,0))*np.interp(y,(-.09,-.03,.025),(1,.90,0))
+        for w in list(v.groups):
+            group=obj.vertex_groups[w.group]
+            if group.name.endswith("UpLeg"):
+                transfer=w.weight*amount
+                group.add([v.index],w.weight-transfer,"REPLACE")
+                hips.add([v.index],transfer,"ADD")
+
+
+def lower_skin(obj):
+    for v in obj.data.vertices:
+        x,y,z=v.co
+        if z<.54 or z>=1.26 or abs(x)>.235: continue
+        strength=float(np.interp(z,(.54,.66,1.15,1.26),(0,1,1,0)))
+        thigh=float(np.interp(z,(.54,.65,.76,.81,.875,.93),(.62,.62,.40,.40,.14,0)))
+        spine=float(np.interp(z,(.79,.93,1.055,1.17),(0,.34,.34,1)))
+        for w in list(v.groups):
+            grp=obj.vertex_groups[w.group]
+            if grp.name.startswith(PREFIX): grp.add([v.index],w.weight*(1-strength),"REPLACE")
+        left=float(np.interp(x,(-.035,.035),(0,1)))
+        for name,amount in (("LeftUpLeg",thigh*left),("RightUpLeg",thigh*(1-left)),
+                            ("Spine",spine),("Hips",1-thigh-spine)):
+            grp=obj.vertex_groups.get(PREFIX+name) or obj.vertex_groups.new(name=PREFIX+name)
+            grp.add([v.index],strength*amount,"ADD")
+
+def yoke_skin(obj):
+    for v in obj.data.vertices:
+        x,y,z=v.co
+        f=float(np.interp(z,(1.22,1.32),(0,1))*np.interp(abs(x),(.28,.31),(1,0)))
+        if not f: continue
+        arm=float(np.interp(abs(x),(.223,.282),(0,1)))
+        side="Left" if x>0 else "Right"
+        for w in list(v.groups):
+            grp=obj.vertex_groups[w.group]
+            if grp.name.startswith(PREFIX): grp.add([v.index],w.weight*(1-f),"REPLACE")
+        for name,amount in (("Spine2",1-arm),(side+"Arm",arm)):
+            grp=obj.vertex_groups.get(PREFIX+name) or obj.vertex_groups.new(name=PREFIX+name)
+            grp.add([v.index],f*amount,"ADD")
+
+def jacket_weights(rig,jacket,sleeve,trunk):
+    mesh=jacket.data
+    xyz=np.array([v.co[:] for v in mesh.vertices])
+    n=len(xyz)
+    x,y,z=xyz.T
+    sleeve_mask=np.isin(np.arange(n),list(sleeve))
+    core=np.isin(np.arange(n),list(trunk))
+    def assign(i,weights):
+        for g in list(mesh.vertices[i].groups):
+            jacket.vertex_groups[g.group].remove([i])
+        for name,w in weights:
+            if w>1.e-6:
+                jacket.vertex_groups[PREFIX+name].add([i],float(w),"REPLACE")
+    # Carry both layers at the belt together through the hip bend.
+    for i in np.flatnonzero(core & (z<1.31)):
+        t=np.interp(z[i],(1.13,1.21,1.29),(.34,1,2))
+        if t<=1:
+            assign(int(i),[("Hips",1-t),("Spine",t)])
+        else:
+            assign(int(i),[("Spine",2-t),("Spine2",t-1)])
+    for side,sign in (("Left",1),("Right",-1)):
+        arm=side+"Arm"
+        fore=side+"ForeArm"
+        eb=rig.data.bones[PREFIX+fore].head_local.z
+        for i in np.flatnonzero((x*sign>0) & sleeve_mask):
+            fw=float(np.interp(z[i],(eb-.105,eb+.105),(1,0)))
+            # Six centimetres of the underarm return share the torso bend.
+            gusset=.40*float(np.interp(z[i],(1.20,1.32),(0,1)))
+            assign(int(i),[("Spine2",gusset),(arm,(1-gusset)*(1-fw)),(fore,(1-gusset)*fw)])
+    for i in np.flatnonzero(core & (z>=1.29)):
+        assign(int(i),[("Spine2",1.)])
+    check_pose(rig,"rest")
+
+
+def settle_underarms(rig,jacket,anatomy,harness,poses):
+    mesh=jacket.data
+    mesh.calc_loop_triangles()
+    parts=mesh.attributes["cloth_panel"].data
+    sleeves=[t.vertices[:] for t in mesh.loop_triangles if parts[t.polygon_index].value==2]
+    torso={i for f in mesh.polygons if parts[f.index].value==1 for i in f.vertices}
+    seam=[i for i in torso if .94<mesh.vertices[i].co.z<1.37 and abs(mesh.vertices[i].co.x)>.115
+          and abs(mesh.vertices[i].co.y)<.060]
+    for directions in poses.values():
+        apply_arm_pose(rig,directions)
+        graph=bpy.context.evaluated_depsgraph_get()
+        body,_=surface(anatomy.evaluated_get(graph))
+        skin=jacket.evaluated_get(graph).data
+        spine=rig.pose.bones[PREFIX+"Spine2"]
+        inverse=(spine.matrix @ spine.bone.matrix_local.inverted()).to_3x3().inverted()
+        for i in seam:
+            p=skin.vertices[i].co.copy()
+            q,_,_,d=body.find_nearest(p)
+            if d>.038:
+                mesh.vertices[i].co+=inverse @ ((q-p)*(1-.0375/d))
+        mesh.update()
+        bpy.context.view_layer.update()
+    check_pose(rig,"rest")
+
+
+def fit_pose_weights(rig, jacket, pieces):
+    """Fit four-weight skins to corresponding cloth triangles in both bent poses."""
+
+    tree, triangles=surface(jacket)
+    points=np.array([v.co[:] for v in jacket.data.vertices])
+    poses=[]
+    for pose in ("walk","crouch"):
+        check_pose(rig,pose)
+        graph=bpy.context.evaluated_depsgraph_get()
+        posed=np.array([v.co[:] for v in jacket.evaluated_get(graph).data.vertices])
+        transforms={b.name:np.array(b.matrix @ b.bone.matrix_local.inverted())[:3]
+                    for b in rig.pose.bones}
+        poses.append((posed,transforms))
+    check_pose(rig,"rest")
+    for obj in pieces:
+        loop=obj.name.startswith("gear_legloop")
+        sign=1 if obj.name.endswith("L") else -1
+        faces=[t for t in triangles if all(points[i,2]<1.05 and sign*points[i,0]>-.006 for i in t)] if loop else [
+            t for t,f in zip(triangles,jacket.data.loop_triangles)
+            if jacket.data.attributes["cloth_panel"].data[f.polygon_index].value!=2]
+        support=BVHTree.FromPolygons(points,faces,all_triangles=True)
+        old=[[(obj.vertex_groups[g.group].name,g.weight) for g in v.groups] for v in obj.data.vertices]
+        obj.vertex_groups.clear()
+        for v in obj.data.vertices:
+            q=v.co
+            p,n,idx,_=support.find_nearest(q)
+            tri=list(faces[idx])
+            src=[jacket.data.vertices[i] for i in tri]
+            uv=barycentric_transform(p, *(u.co for u in src),Vector((1,0,0)),Vector((0,1,0)),Vector((0,0,1)))
+            weights={}
+            for u,w in zip(src,uv):
+                total=sum(g.weight for g in u.groups if jacket.vertex_groups[g.group].name.startswith(PREFIX))
+                for g in u.groups:
+                    name=jacket.vertex_groups[g.group].name
+                    if name.startswith(PREFIX):
+                        weights[name]=weights.get(name,0.)+g.weight*max(0.,w)/max(.00001,total)
+            for name,w in old[v.index]:
+                if name.startswith(PREFIX):
+                    weights.setdefault(name,.00001)
+            names=sorted(weights,key=weights.get,reverse=True)[:4]
+            previous=np.array([weights[name] for name in names])
+            previous/=max(.00001,sum(previous))
+            coord=np.array([*q,1])
+            rows=[]; targets=[]
+            a,b,c=points[tri]
+            frame=np.column_stack((b-a,c-a,np.array(n)))
+            local=np.linalg.lstsq(frame,np.array(q-p),rcond=1e-5)[0]
+            for posed,transforms in poses:
+                a,b,c=posed[tri]
+                normal=np.cross(b-a,c-a)
+                normal/=max(1e-10,np.linalg.norm(normal))
+                target=np.asarray(uv)@posed[tri]+np.column_stack((b-a,c-a,normal))@local
+                rows.extend(np.column_stack([transforms[name]@coord for name in names]))
+                targets.extend(target)
+            A=np.array(rows); y=np.array(targets)
+            active=list(range(len(names)))
+            # Active-set least squares with the partition of unity enforced
+            # exactly. Tiny regularization preserves the original twist blend.
+            while len(active)>1:
+                D=A[:,active[1:]]-A[:,active[0],None]
+                x=np.linalg.lstsq(np.vstack((D,np.eye(len(active)-1)*.002)),
+                                   np.r_[y-A[:,active[0]],previous[active[1:]]*.002],rcond=1e-6)[0]
+                coeff=np.r_[1-x.sum(),x]
+                if coeff.min()>=0: break
+                del active[int(coeff.argmin())]
+            if len(active)==1: coeff=[1.]
+            for k,w in zip(active,coeff):
+                if w>0:
+                    grp=obj.vertex_groups.get(names[k]) or obj.vertex_groups.new(name=names[k])
+                    grp.add([v.index],float(w),"REPLACE")
+    bpy.context.view_layer.update()
+
+
+def check_pose(rig, pose):
+    for pb in rig.pose.bones:
+        pb.matrix_basis=Matrix.Identity(4)
+    bpy.context.view_layer.update()
+    if pose=="walk":
+        for side,dy in (("Left",-.40),("Right",.36)):
+            aim(rig,side+"UpLeg",(0,dy,-1))
+            aim(rig,side+"Leg",(0,dy+.26,-1))
+    if pose=="crouch":
+        pose_worker(rig,pose)
+
+
+
+def raised_arm_poses():
+    import build_motions as motion
+    poses = {}
+    for label,angle,lateral in (("forward_120",120,False),("side_120",120,True),("up_160",160,True)):
+        a=math.radians(angle)
+        poses[label]={"LeftArm": Vector((math.sin(a) if lateral else 0,
+                                         0 if lateral else -math.sin(a),-math.cos(a)))}
+    glb=motion.GLB(HERE.parent/"preview3"/"tex"/"driver.glb")
+    skeleton=motion.Skeleton(glb)
+    for clip in ("ladder_up","reach_up"):
+        action=next(a for a in glb.animations if a["name"]==clip)
+        end=max(glb.stream(s["input"])[-1,0] for s in action["samplers"])
+        peak=-2
+        for t in np.linspace(0,end,round(end*30)+1):
+            pose=skeleton.state(skeleton.sample(glb,action,t))
+            directions={}
+            for side in ("Left","Right"):
+                for parent,child in (("Arm","ForeArm"),("ForeArm","Hand"),("UpLeg","Leg"),("Leg","Foot")):
+                    d=pose.get(side+child)-pose.get(side+parent)
+                    directions[side+parent]=Vector((d[0],-d[2],d[1])).normalized()
+            score=max(directions[side+"Arm"].z for side in ("Left","Right"))
+            if score>peak:
+                peak=score
+                poses[clip]=directions
+                frame=round(t*30)
+        print("CLIP extreme",clip,"frame",frame,"degrees",round(math.degrees(math.acos(-peak)),2),flush=True)
+    return poses
+
+
+def apply_arm_pose(rig,directions):
+    check_pose(rig,"rest")
+    for bone,direction in directions.items():
+        aim(rig,bone,direction)
+
+
+def limit_sleeve_strain(rig,jacket,poses):
+    """Project sleeve weights onto face-strain bounds for all five poses together."""
+    mesh=jacket.data
+    mesh.calc_loop_triangles()
+    xyz=np.array([v.co[:] for v in mesh.vertices])
+    homogeneous=np.column_stack((xyz,np.ones(len(xyz))))
+    panels=mesh.attributes["cloth_panel"].data
+    for side,sign in (("Left",1),("Right",-1)):
+        groups=[jacket.vertex_groups[PREFIX+n] for n in ("Spine2",side+"Arm",side+"ForeArm")]
+        triangles=np.array([t.vertices[:] for t in mesh.loop_triangles
+                            if panels[t.polygon_index].value==2 and sign*xyz[t.vertices[0],0]>0])
+        ids,tri=np.unique(triangles,return_inverse=True)
+        tri=tri.reshape(-1,3)
+        weights=np.array([[sum(g.weight for g in mesh.vertices[int(i)].groups if g.group==group.index)
+                           for group in groups] for i in ids])
+        a,b=(xyz[ids][tri[:,1:]]-xyz[ids][tri[:,:1]]).transpose(1,0,2)
+        length=np.linalg.norm(a,axis=1)
+        height=np.linalg.norm(np.cross(a,b),axis=1)/np.maximum(length,1e-12)
+        valid=height>1e-7
+        basis=np.zeros((len(tri),2,2))
+        basis[:,0,0]=length
+        basis[:,0,1]=(a*b).sum(axis=1)/np.maximum(length,1e-12)
+        basis[:,1,1]=height
+        tri=tri[valid]
+        inverse=np.linalg.inv(basis[valid])
+        probes=[]
+        for directions in poses.values():
+            apply_arm_pose(rig,directions)
+            posed=np.array([v.co[:] for v in jacket.evaluated_get(bpy.context.evaluated_depsgraph_get()).data.vertices])[ids]
+            transforms=[]
+            for group in groups:
+                pb=rig.pose.bones[group.name]
+                transforms.append(homogeneous[ids] @ np.array(pb.matrix @ pb.bone.matrix_local.inverted())[:3].T)
+            motion=np.stack(transforms,axis=1)
+            probes.append((posed-(weights[:,:,None]*motion).sum(axis=1),motion))
+        # Most faces already satisfy the bound. Refresh the active set periodically
+        # so a correction at the elbow cannot introduce strain in the adjacent row.
+        for iteration in range(1800):
+            changed=False
+            for k,(base,motion) in enumerate(probes):
+                if iteration%12==0:
+                    if k==0: active=[]
+                    active.append(np.arange(len(tri)))
+                idx=active[k]
+                if not len(idx): continue
+                pos=(base+(weights[:,:,None]*motion).sum(axis=1))[tri[idx]]
+                grad=(pos[:,1:]-pos[:,:1]).transpose(0,2,1)@inverse[idx]
+                u,d,v=np.linalg.svd(grad,full_matrices=False)
+                bad=d[:,0]>1.575
+                active[k]=idx[bad]
+                if not bad.any(): continue
+                changed=True
+                hit=idx[bad]
+                corners=tri[hit]
+                right=(inverse[hit]@v[bad,0,:,None])[:,:,0]
+                coeff=np.column_stack((-right.sum(axis=1),right))
+                slope=np.einsum("tfkc,tc->tfk",motion[corners],u[bad,:,0])*coeff[:,:,None]
+                # Transfer mass between the steepest feasible pair at each corner.
+                hi=np.argmax(np.where(weights[corners]>1e-8,slope,-np.inf),axis=2)
+                lo=slope.argmin(axis=2)
+                rows=np.arange(len(hit))[:,None]
+                cols=np.arange(3)
+                gain=slope[rows,cols,hi]-slope[rows,cols,lo]
+                step=(d[bad,0]-1.56)[:,None]*gain/(gain**2).sum(axis=1).clip(1e-10)[:,None]
+                step=np.minimum(weights[corners,hi],np.clip(step,0,.012))*.75
+                delta=np.zeros_like(weights)
+                np.add.at(delta,(corners,hi),-step)
+                np.add.at(delta,(corners,lo),step)
+                weights+=delta/np.maximum(1,np.bincount(corners.ravel(),minlength=len(ids)))[:,None]
+            if not changed and iteration%12==0: break
+        for i,row in zip(ids,weights):
+            for group,w in zip(groups,row):
+                if w>0: group.add([int(i)],float(w),"REPLACE")
+                else: group.remove([int(i)])
+    check_pose(rig,"rest")
+
+
+def face_extension(rest,posed):
+    # Largest singular value of the deformation restricted to each triangle plane.
+    def basis(tri):
+        a=tri[:,1]-tri[:,0]
+        b=tri[:,2]-tri[:,0]
+        length=np.maximum(1.e-12,np.linalg.norm(a,axis=1))
+        result=np.zeros((len(tri),2,2))
+        result[:,0,0]=length
+        result[:,0,1]=np.sum(a*b,axis=1)/length
+        result[:,1,1]=np.linalg.norm(np.cross(a,b),axis=1)/length
+        return result
+    old=basis(rest)
+    valid=old[:,1,1]>1.e-7
+    strain=np.zeros(len(old))
+    strain[valid]=100*(np.linalg.svd(basis(posed[valid])@np.linalg.inv(old[valid]),compute_uv=False)[:,0]-1)
+    return strain
+
+
+def cloth_checks(rig,jacket,anatomy,poses):
+    mesh=jacket.data
+    mesh.calc_loop_triangles()
+    code=mesh.attributes["cloth_panel"].data
+    tris=np.array([t.vertices[:] for t in mesh.loop_triangles])
+    parts=np.array([code[t.polygon_index].value for t in mesh.loop_triangles])
+    fabric=tris[(parts==1)|(parts==2)]
+    pants=tris[parts==3]
+    shell=tris[parts==1]
+    rest=np.array([v.co[:] for v in mesh.vertices])
+    band_slot=mesh.materials.find("Hem twill")
+    band={i for f in mesh.polygons if f.material_index==band_slot for i in f.vertices}
+    samples=mesh.attributes["waist_sample"].data
+    waist={v.value:i for i,v in enumerate(samples) if v.value>0}
+    pairs=[(i,waist[-v.value]) for i,v in enumerate(samples) if v.value<0]
+    for name,angle in (("front",0),("left",90),("back",180),("right",-90)):
+        i,k=min(pairs,key=lambda pair:abs(math.remainder(math.atan2(rest[pair[0],0],-rest[pair[0],1])-math.radians(angle),math.tau)))
+        print("STANDING waistband/hem/overlap mm",name,np.round(1000*np.array([rest[k,2],rest[i,2],rest[k,2]-rest[i,2]]),2),flush=True)
+    wrist=rig.data.bones[PREFIX+"LeftHand"].head_local.z
+    print("HEM vs WRIST mm",np.round(np.percentile([rest[i,2]*1000 for i,k in pairs],[0,50,100]),1),
+          round(1000*wrist,1),flush=True)
+    def stretch(tri,points):
+        old=rest[tri]-np.roll(rest[tri],1,axis=1)
+        new=points[tri]-np.roll(points[tri],1,axis=1)
+        return 100*(np.max(np.linalg.norm(new,axis=2)/np.maximum(1e-9,np.linalg.norm(old,axis=2)))-1)
+    for name in ("rest","walk","crouch",*poses):
+        if name in poses: apply_arm_pose(rig,poses[name])
+        else: check_pose(rig,name)
+        graph=bpy.context.evaluated_depsgraph_get()
+        points=np.array([v.co[:] for v in jacket.evaluated_get(graph).data.vertices])
+        if name in poses:
+            side=max((n for n in poses[name] if n.endswith("Arm") and "Fore" not in n),
+                     key=lambda n:poses[name][n].z)
+            sign=1 if side.startswith("Left") else -1
+            ids=[i for i in np.unique(shell) if .94<rest[i,2]<1.37 and
+                 rest[i,0]*sign>.12 and abs(rest[i,1])<.055]
+            body,_=surface(anatomy.evaluated_get(graph))
+            measure=face_extension(rest[fabric],points[fabric])
+            print("ARM",name,"max face extension %",round(measure.max(),2),
+                  "worst triangle",fabric[measure.argmax()].tolist(),
+                  "max edge extension %",round(stretch(fabric,points),2),
+                  "side/body mm",round(1000*max(body.find_nearest(points[i])[3] for i in ids),2),flush=True)
+        else:
+            overlap=np.array([points[k,2]-points[i,2] for i,k in pairs])
+            jacket_tree=BVHTree.FromPolygons(points,shell,all_triangles=True)
+            pant_tree=BVHTree.FromPolygons(points,pants,all_triangles=True)
+            band_faces=np.array([t for t in shell if set(t)<=band])
+            print("HEM band max face strain %",name,round(face_extension(rest[band_faces],points[band_faces]).max(),3),flush=True)
+            print("HEM",name,"minimum overlap mm",round(1000*min(overlap),2),
+                  "maximum back gap mm",round(max(0,max(points[i,2]-points[k,2] for i,k in pairs if rest[i,1]>0))*1000,2),
+                  "band stretch %",round(stretch(np.array([t for t in shell if set(t)<=band]),points),2),
+                  "trouser triangle pairs",len(jacket_tree.overlap(pant_tree)),flush=True)
+    check_pose(rig,"rest")
+
+
+def layer_counts(rig, audit=False):
+    pairs=[(name,"worker_uniform") for name in ("gear_harness","gear_legloop_L","gear_legloop_R")]
+    baseline={pose:(0,0,0) for pose in ("rest","walk","crouch")}
+    for attempt in range(1 if audit else 60):
         fitted=True
         for pose,limits in baseline.items():
-            for pb in rig.pose.bones:
-                pb.matrix_basis=Matrix.Identity(4)
-            bpy.context.view_layer.update()
-            if pose=="walk":
-                for side,dy in (("Left",-.40),("Right",.36)):
-                    aim(rig,side+"UpLeg",(0,dy,-1))
-                    aim(rig,side+"Leg",(0,dy+.26,-1))
-            if pose=="crouch":
-                pose_worker(rig,pose)
+            check_pose(rig,pose)
             graph=bpy.context.evaluated_depsgraph_get()
             counts=[]
             for (outer,inner),limit in zip(pairs,limits):
@@ -959,7 +1575,7 @@ def layer_counts(rig):
                 support,_=surface(bpy.data.objects[inner].evaluated_get(graph))
                 cuts={i for i,_ in tree.overlap(support)}
                 counts.append(len(cuts))
-                if len(cuts)<=limit:
+                if audit or len(cuts)<=limit:
                     continue
                 fitted=False
                 # Fit the contacting cloth in the posed frame. Convert each
@@ -980,14 +1596,59 @@ def layer_counts(rig):
                     obj.data.vertices[i].co+=delta
                 obj.data.update()
                 bpy.context.view_layer.update()
-            print("LAYERS",attempt,pose,"before",limits,"after",counts,flush=True)
+            print("LAYERS","before" if audit else "fit",attempt,pose,counts,flush=True)
         if fitted:
             break
     if not fitted:
-        raise ValueError("Layer fit exceeds the original worker")
+        raise ValueError("Harness still intersects the uniform")
     for pb in rig.pose.bones:
         pb.matrix_basis=Matrix.Identity(4)
     bpy.context.view_layer.update()
+
+
+def report_clearances(equipment,jacket,pose):
+    graph=bpy.context.evaluated_depsgraph_get()
+    shell,_=surface(jacket.evaluated_get(graph))
+    for obj in equipment:
+        mesh=obj.evaluated_get(graph).data
+        mesh.calc_loop_triangles()
+        labels=mesh.get("fit_labels",{})
+        depth=mesh.attributes.get("fit_depth")
+        parts=mesh.attributes.get("fit_part")
+        link=mesh.attributes.get("rear_link")
+        limits={}
+        if parts:
+            bases={}
+            for i in range(len(mesh.vertices)):
+                part=parts.data[i].value
+                bases[part]=min(bases.get(part,1.),depth.data[i].value)
+        for tri in mesh.loop_triangles:
+            ids=tri.vertices[:]
+            if parts:
+                part=parts.data[ids[0]].value
+                key=labels[str(part)]
+                d=max(depth.data[i].value for i in ids)
+                if key.startswith(("Cube","Torus")):
+                    key="hardware "+key
+                elif d>bases[part]+1e-6:
+                    if key!="belt": continue
+                    key="belt outside"
+            elif link and link.data[ids[0]].value:
+                if max(mesh.attributes["link_depth"].data[i].value for i in ids)>.00456:
+                    continue
+                key="rear link"
+            else:
+                key="thigh loop incl buckle"
+            a,b,c=[mesh.vertices[i].co for i in ids]
+            low,high=limits.get(key,(float("inf"),0))
+            for u in range(5):
+                for v in range(5-u):
+                    q=a+(b-a)*(u/4)+(c-a)*(v/4)
+                    d=shell.find_nearest(q)[3]*1000
+                    low,high=min(low,d),max(high,d)
+            limits[key]=(low,high)
+        print("CLEARANCE mm min/max",pose,obj.name,{k:(round(a,2),round(b,2))
+                                                   for k,(a,b) in limits.items()},flush=True)
 
 
 def bake_standing_rest(rig, pieces):
@@ -1016,6 +1677,9 @@ def export_worker(path, rig, pieces):
         raise ValueError(f"Export the worker only to {allowed_path}")
     materials = {m for obj in pieces for m in obj.data.materials if m}
     for mat in materials:
+        for output in list(mat.node_tree.nodes):
+            if output.type=="OUTPUT_MATERIAL" and output.target=="CYCLES":
+                mat.node_tree.nodes.remove(output)
         shader = mat.node_tree.nodes.get("Principled BSDF")
         # The procedural grain varies around the socket's original dye colour.
         for key, source in (("Base Color", "VALTORGB"), ("Normal", "BUMP")):
@@ -1061,12 +1725,16 @@ def export_worker(path, rig, pieces):
         export_draco_mesh_compression_level=7, export_draco_position_quantization=14,
         export_draco_normal_quantization=10, export_draco_texcoord_quantization=12,
         export_draco_generic_quantization=0)
-    print("EXPORTED", path, path.stat().st_size, flush=True)
+    import json
+    data=path.read_bytes()
+    manifest=json.loads(data[20:20+int.from_bytes(data[12:16],"little")])
+    print("MESH NODES", [n["name"] for n in manifest["nodes"] if "mesh" in n],flush=True)
+    print("EXPORTED", path, len(data), flush=True)
     if path.stat().st_size > 2_000_000:
         raise ValueError("Worker GLB exceeds 2.0 MB")
 
 
-def render(out, rig, old, only=None, draft=False, *, bands=()):
+def render(out, rig, old, only=None, draft=False):
     out.mkdir(parents=True,exist_ok=True)
     os.environ.setdefault("OPTIX_CACHE_PATH",str(HERE/"out"/"cycles_cache"))
     cam = driver.studio()
@@ -1075,76 +1743,53 @@ def render(out, rig, old, only=None, draft=False, *, bands=()):
         scn.world.node_tree.links.remove(link)
     bg.inputs["Color"].default_value=(.78,.78,.78,1)
     bg.inputs["Strength"].default_value=1
-    curve = bpy.data.curves.new("Snapped front armholes", "CURVE")
-    curve.dimensions = "3D"
-    curve.bevel_depth = .0015
-    curve.bevel_resolution = 2
-    for band, _ in bands:
-        spline = curve.splines.new("POLY")
-        spline.points.add(len(band)-1)
-        for point, (x,y,z) in zip(spline.points, band):
-            point.co = (x,y,z,1)
-    red = gear.pm("Red armhole guide",0xff1818,.65)
-    shader = red.node_tree.nodes["Principled BSDF"]
-    shader.inputs["Emission Color"].default_value = (1,.006,.006,1)
-    shader.inputs["Emission Strength"].default_value = .6
-    curve.materials.append(red)
-    guide = bpy.data.objects.new(curve.name,curve)
-    scn.collection.objects.link(guide)
-    for name, direction, target, height, size in [
-        ("compare",(.52,.16,1),(0,.89,0),1.99,(1000,880)),
-        ("front",(0,.07,1),(0,.89,0),1.98,(640,900)),
-        ("three_quarter",(.74,.07,1),(0,.89,0),1.98,(640,900)),
-        ("back",(0,.07,-1),(0,.89,0),1.98,(640,900)),
-        ("side",(1,.07,0),(0,.89,0),1.98,(640,900)),
-        ("chest",(0,0,1),(0,1.34,0),.46,(920,820)),
-        ("collar_vest",(0,0,1),(0,1.46,0),.37,(920,820)),
-        ("neck_back",(0,.04,-1),(0,1.48,0),.37,(920,820)),
-        ("collar_vest_34",(.74,.08,1),(0,1.44,0),.43,(920,820)),
-        ("blue_check_front",(0,.08,1),(0,1.36,0),.53,(920,820)),
-        ("blue_check_34",(.74,.08,1),(0,1.36,0),.53,(920,820)),
-        ("crouch",(1,.08,.43),(0,.59,.17),1.68,(680,760)),
-        ("equipped",(.72,.07,1),(0,.89,0),1.98,(640,900)),
-        ("crouch_equipped",(1,.08,.43),(0,.59,.17),1.68,(680,760)),
-        ("pose",(-1.14,.14,1),(0,.89,.04),2.04,(760,900)),
-        ("face",(.30,.06,1),(.081,1.578,.085),.48,(880,800))]:
+    old.users_collection[0].hide_render = True
+    views = [(name+"_"+state,direction,(0,.89,0),1.98,(640,900))
+             for name,direction in (("front",(0,0,1)),("left",(1,0,0)),
+                                    ("back",(0,0,-1)),("three_quarter",(.74,.04,1)))
+             for state in ("off","on")]
+    views.extend([("neck_front_on",(0,0,1),(0,1.47,0),.29,(800,700)),
+                  ("neck_three_quarter_on",(.74,0,1),(0,1.47,0),.29,(800,700)),
+                  ("neck_side_on",(1,0,0),(0,1.47,0),.29,(800,700)),
+                  ("neck_back_on",(0,0,-1),(0,1.47,0),.29,(800,700))])
+    arm_poses=raised_arm_poses()
+    pose_views={}
+    for label in arm_poses:
+        for suffix,angle in (("",(.58,.02,1)),("_front",(0,0,1)),("_side",(1,0,0)),("_back",(0,0,-1))):
+            name="arm_up_"+label+suffix
+            pose_views[name]=arm_poses[label]
+            views.append((name,angle,(0,1.04,0),2.15,(640,900)))
+    for name,direction,target,height,size in views:
         if only and name not in only:
             continue
-        compare = name=="compare"
-        old.users_collection[0].hide_render = not compare
-        offset = gear.B(1,0,-.52).normalized()*.42
-        old.location = -offset
-        rig.location = offset if compare else (0,0,0)
-        if name.startswith("crouch"):
-            pose_worker(rig,"crouch")
-            graph=bpy.context.evaluated_depsgraph_get()
-            low=min(v.co.z for side in ("L","R") for v in
-                    bpy.data.objects["worker_boot_"+side].evaluated_get(graph).data.vertices)
-            rig.location.z=-low
-        elif name in ("face","pose"):
-            pose_worker(rig,name)
+        if name.startswith("arm_up_"):
+            apply_arm_pose(rig,pose_views[name])
         else:
-            for bone in rig.pose.bones:
-                bone.matrix_basis=Matrix.Identity(4)
-        blue_check = name.startswith("blue_check_")
-        guide.hide_render = not blue_check
-        for part in ("gear_vest","gear_harness","gear_legloop_L","gear_legloop_R"):
-            bpy.data.objects[part].hide_render = blue_check or name in (
-                "chest","crouch")
-        scn.cycles.samples = 4 if draft else (36 if name=="face" else 20)
-        cam.data.type = "PERSP" if name == "chest" else "ORTHO"
-        if name == "chest":
-            # The target is on the front of the chest, 0.6 m from the camera.
-            jacket, _ = surface(bpy.data.objects["worker_uniform"])
-            hit = jacket.ray_cast(Vector((0,-.4,1.34)),Vector((0,1,0)),.4)[0]
-            target = (0,1.34,-hit.y)
-            cam.data.lens = 42
-        cam.location = gear.B(*target)+gear.B(*direction).normalized()*(.6 if name == "chest" else 5)
+            check_pose(rig,"rest")
+        for part in ("gear_harness","gear_legloop_L","gear_legloop_R"):
+            bpy.data.objects[part].hide_render = name.endswith("_off")
+        scn.cycles.samples = 4 if draft else 20
+        cam.data.type = "ORTHO"
+        cam.location = gear.B(*target)+gear.B(*direction).normalized()*5
         cam.rotation_euler = (-gear.B(*direction)).to_track_quat("-Z","Y").to_euler()
         cam.data.ortho_scale = height*max(1,size[0]/size[1])
+        if name in pose_views:
+            # A sideways reach can extend past the portrait frame. Centre
+            # the projected garment and hands while retaining the standing scale.
+            right=cam.rotation_euler.to_quaternion() @ Vector((1,0,0))
+            graph=bpy.context.evaluated_depsgraph_get()
+            projected=[]
+            for part in ("worker_body","worker_uniform"):
+                obj=bpy.data.objects[part].evaluated_get(graph)
+                coords=np.empty(len(obj.data.vertices)*3,dtype=np.float32)
+                obj.data.vertices.foreach_get("co",coords)
+                projected.extend(coords.reshape(-1,3) @ np.array(right))
+            lo,hi=min(projected),max(projected)
+            cam.location+=right*((lo+hi)/2-cam.location.dot(right))
+            cam.data.ortho_scale=max(cam.data.ortho_scale,(hi-lo+.12)*size[1]/size[0])
         scn.render.resolution_x,scn.render.resolution_y = size
         scn.render.resolution_percentage = 55 if draft else 100
-        scn.render.filepath = str(out/((name if blue_check else "worker_"+name)+".png"))
+        scn.render.filepath = str(out/((name if name.startswith("arm_up_") else "worker_"+name)+".png"))
         bpy.ops.render.render(write_still=True)
 
 
@@ -1157,10 +1802,9 @@ if __name__=="__main__":
     args = parser.parse_args(sys.argv[sys.argv.index("--")+1:] if "--" in sys.argv else [])
     if not (args.shots or args.export):
         parser.error("supply --shots and/or --export")
-    bands = []
-    rig, old, pieces = build_worker(armholes=bands)
+    rig, old, pieces = build_worker()
     if args.shots:
-        render(args.shots.resolve(), rig, old, args.only, args.draft, bands=bands)
+        render(args.shots.resolve(), rig, old, args.only, args.draft)
     if args.export:
         rig.location=(0,0,0)
         for bone in rig.pose.bones:

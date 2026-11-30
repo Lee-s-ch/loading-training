@@ -43,7 +43,6 @@ M = {
     # the page's current gear
     "vest_old": pm("vest_old", 0xf28c28, 0.75), "refl_old": pm("refl_old", 0xe4e8e6, 0.3, emit=(0x888888, 0.35)), "harn_old": pm("harness_old", 0xb7322a, 0.75),
     # new gear
-    "vest": pm("vest_hivis", 0xff7a1a, 0.8, img=mesh_tile()), "vest_edge": pm("vest_binding", 0xc85a10, 0.7),
     "tape": pm("retro_tape", 0xd9dee0, 0.32, 0.25, emit=(0x9aa0a2, 0.25)), "tape_edge": pm("tape_edge", 0xf2c230, 0.6),
     "zip": pm("zip", 0x1f2222, 0.5), "web": pm("webbing", 0xc0262a, 0.7), "web_dark": pm("webbing_black", 0x1d1f1f, 0.75),
     "metal": pm("harness_metal", 0xb8bfc2, 0.25, 1.0), "plastic": pm("harness_plastic", 0x202323, 0.5), "badge": pm("badge", 0xf4f4ee, 0.4),
@@ -163,6 +162,9 @@ def strap(pts, w, th, mat, col, closed=False, k=6, name="strap"):
 def up_n(n, u): return (n * (1 - u) + Vector((0, 1, 0)) * u).normalized()
 
 def new_gear(x0, col, *, harness_col=None, leg_cols=None, ring_steps=6):
+    if "vest" not in M:
+        M["vest"] = pm("vest_hivis", 0xff7a1a, .8, img=mesh_tile())
+        M["vest_edge"] = pm("vest_binding", 0xc85a10, .7)
     # vest shell: same cut as the page's vest, thicker, with a V-neck at the front
     v = lathe(VEST, M["vest"], Y0, SX * 1.01, SZ * 1.01, col, seg=48, x0=x0)
     bm = bmesh.new(); bm.from_mesh(v.data)
@@ -198,8 +200,10 @@ def new_gear(x0, col, *, harness_col=None, leg_cols=None, ring_steps=6):
     p, n = surf(0.095, 1.29, True, 0.008, x0)
     bd = prim("cube", M["badge"], (p.x, p.y, p.z), col, scale=(0.055, 0.006, 0.075), size=1.0); bd.rotation_euler = (0, 0, math.atan2(n.x, n.z))
 
-    # ---- full-body harness: red webbing, black hardware ----
-    col = harness_col if harness_col is not None else col
+    new_harness(x0, harness_col if harness_col is not None else col, leg_cols, ring_steps)
+
+
+def new_harness(x0, col, leg_cols, ring_steps):
     W, T, OFF = 0.044, 0.005, 0.012
     belt = ring_pts(0.99, 0.0, x0, 1.0)
     belt = [(Vector((x0 + (pp.x - x0) * 1.0, pp.y, pp.z)) + nn * 0.0, nn) for pp, nn in
