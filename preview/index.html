@@ -1917,12 +1917,17 @@ function handContact(side, target, weight, point = false) {
    9 rad/s (about 500 deg/s, faster than any move in the clips; per second, so a slow phone or a 144 Hz screen gets the
    same speed), so such a switch is spread over a few frames */
 function smoothArms(dt) {
-  if (!workerHands) return;
+  /* without worker.glb the code-built driver is shown: its shoulders and elbows keep their own limit (12 rad/s) */
+  if (!workerHands) { limitTurn([arms.L?.sh, arms.L?.el, arms.R?.sh, arms.R?.el], 12 * dt); return; }
   /* legs too: an IK target that changes between two frames (first step down the ladder) straightened the knee 46 deg
      in one frame; real legs stay under ~6 rad/s even walking */
-  for (const b of [...Object.values(workerHands).flatMap((w) => [w.arm, w.forearm, w.hand]), ...(workerFeet ?? []).flat()]) {
+  limitTurn([...Object.values(workerHands).flatMap((w) => [w.arm, w.forearm, w.hand]), ...(workerFeet ?? []).flat()], 9 * dt);
+}
+function limitTurn(bones, cap) {
+  for (const b of bones) {
+    if (!b) continue;
     const prev = b.userData.prevQ;
-    if (prev) { const ang = prev.angleTo(b.quaternion); const cap = 9 * dt; if (ang > cap) b.quaternion.copy(prev.clone().slerp(b.quaternion, cap / ang)); }
+    if (prev) { const ang = prev.angleTo(b.quaternion); if (ang > cap) b.quaternion.copy(prev.clone().slerp(b.quaternion, cap / ang)); }
     (b.userData.prevQ ??= new THREE.Quaternion()).copy(b.quaternion);
     b.updateMatrixWorld(true);
   }
@@ -2354,10 +2359,13 @@ function abortActions() {
   log("자동 재생 정지: 진행 중이던 동작을 멈춤, 직접 조작 가능"); render();
 }
 autoBtn.addEventListener("click", () => {
-  if (autoplay) { autoHold = busy(); setAuto(false);
-    if (autoHold) { if (onLadderNow()) { pendingStop = true; log("자동 재생 정지: 사다리에서 내려선 뒤 멈춤"); } else abortActions(); }
+  if (autoplay) { const moving = busy();
+    /* stopped in the pause between two steps: nothing is running, but finished steps must not be reset on resume */
+    autoHold = moving || (STEPS[mode].some((s) => s.done()) && STEPS[mode].some((s) => !s.done())); setAuto(false);
+    if (moving) { if (onLadderNow()) { pendingStop = true; log("자동 재생 정지: 사다리에서 내려선 뒤 멈춤"); } else abortActions(); }
     render(); return; }
-  if (autoHold) { setAuto(true); log("자동 재생 이어서 진행"); render(); return; }
+  /* resume only if something is left (all steps may have been finished by hand meanwhile); a pending ladder stop no longer applies */
+  if (autoHold && STEPS[mode].some((s) => !s.done())) { pendingStop = false; setAuto(true); log("자동 재생 이어서 진행"); render(); return; }
   resetScene(mode); log("전체 자동 재생: 표준 순서대로 진행", "g");
   if (currentView !== "fp") goView("follow");
   setAuto(true); autoWait = 0.8; render();
