@@ -199,7 +199,10 @@ async function showHome() {
     const st = s.querySelector("#passState");
     st.className = "state " + (passed ? "pass" : ex.length ? "fail" : "");
     st.textContent = passed ? `합격 (${passed.score}점 · ${day(passed.at)})` : ex.length ? `아직 합격 전 · 최고 ${Math.max(...ex.map((a) => a.score))}점` : `교육 ${list.length}회 · 시험 기록 없음`;
-  } catch (e) { if (e.message === "session_expired" || e.message === "not_approved") return logout(); }
+  } catch (e) {
+    if (e.message === "session_expired" || e.message === "not_approved") return logout();
+    const st = s.querySelector("#passState"); if (st) st.textContent = `기록을 불러오지 못했습니다. ${errText(e)}`;
+  }
 }
 function recordRows(list) {
   if (!list.length) return `<p class="lead">아직 기록이 없습니다.</p>`;
@@ -211,7 +214,8 @@ function recordRows(list) {
 async function showMyRecords() {
   screen(`${hero("내 기록", "교육·시험 이력")}<div id="rec">불러오는 중…</div><button class="big ghost" id="home" type="button">처음 화면으로</button>`);
   $a("#home").onclick = showHome;
-  try { $a("#rec").innerHTML = recordRows(await rpc("my_attempts", { p_token: token })); } catch (e) { $a("#rec").textContent = errText(e); }
+  let html; try { html = recordRows(await rpc("my_attempts", { p_token: token })); } catch (e) { html = esc(errText(e)); }
+  const rec = $a("#rec"); if (rec) rec.innerHTML = html; // the driver may already have gone back home
 }
 
 // ---------- training and exam in the simulator ----------
@@ -310,8 +314,18 @@ async function runSession(kind) {
   }
   const quit = session.quit; session = null; SIM.setAuto(false);
   if (quit) {
-    if (kind === "exam") { try { await rpc("record_attempt", { p_token: token, p_kind: "exam", p_score: 0, p_mistakes: [...mistakes, `중단 (${doneSteps}/${steps.length}단계)`] }); } catch {} }
-    leaveSim(); poke(); return showHome();
+    leaveSim(); poke();
+    if (kind !== "exam") return showHome();
+    const stop = { p_token: token, p_kind: "exam", p_score: 0, p_mistakes: [...mistakes, `중단 (${doneSteps}/${steps.length}단계)`] };
+    try { await rpc("record_attempt", stop); return showHome(); }
+    catch (e) { // the driver was told "0 points will be recorded": a failed save must not vanish silently
+      screen(`${hero("시험 중단", "")}<p class="msg">${esc(errText(e))} 중단 기록(0점)이 저장되지 않았습니다.</p>
+        <button class="big ghost" id="retry" type="button">다시 저장</button><button class="big primary" id="home" type="button">처음 화면으로</button>`);
+      $a("#home").onclick = showHome;
+      const retry = $a("#retry");
+      retry.onclick = async () => { busyBtn(retry, true); try { await rpc("record_attempt", stop); showHome(); } catch (e2) { busyBtn(retry, false); msg(`${errText(e2)} 중단 기록이 저장되지 않았습니다.`); } };
+      return;
+    }
   }
   const score = Math.round((100 * firstTry) / total);
   const rec = { p_token: token, p_kind: kind, p_score: kind === "exam" ? score : null, p_mistakes: mistakes };
