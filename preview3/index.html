@@ -3759,7 +3759,9 @@ function frame(nowMs) {
   updateFade();
   /* speed: the shadow map (a second full draw of every caster) is redrawn every other frame: 30 times a second is plenty
      for a walking driver, and it halves that pass */
-  renderer.shadowMap.autoUpdate = false; renderer.shadowMap.needsUpdate = (shadowTick = (shadowTick + 1) % 2) === 0;
+  /* except while driving: the truck moves every frame, and a shadow left one frame behind on every other frame made the
+     truck and tank flicker 30 times a second */
+  renderer.shadowMap.autoUpdate = false; renderer.shadowMap.needsUpdate = drive.on || (shadowTick = (shadowTick + 1) % 2) === 0;
   /* always the same path: switching to the plain render whenever vapour, a spark or flames were alive turned the
      ambient occlusion and bloom off and on, so the light seemed to flicker */
   if (hq && composer) composer.render(); else renderer.render(scene, camera);
