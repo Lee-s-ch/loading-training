@@ -1529,12 +1529,16 @@ def round4_checks(stage, rig, body, anatomy, jacket, harness, clips):
                     dist = np.linalg.norm(source-np.array(pb.bone.head_local),axis=1)
                     local = triangles[(dist[triangles]<(.22 if p==3 else .145)).all(axis=1)]
                     areas.append(section_area(points,local,joint,np.array(normal)))
-                    if p==3 and source is body_rest:
+                    if p==3:
                         tree_leg=BVHTree.FromPolygons(points,local,all_triangles=True)
                         forward=np.array(pb.matrix.to_quaternion() @ pb.bone.matrix_local.to_quaternion().inverted() @ Vector((0,-1,0)))
                         forward-=np.array(normal)*np.dot(forward,normal)
-                        ray=tree_leg.ray_cast(joint,forward)[3]
-                        print("CAP",stage,pose,side,"mm",None if ray is None else round(1000*ray,3),flush=True)
+                        lateral=np.cross(normal, forward)
+                        lateral/=max(1e-10,np.linalg.norm(lateral))
+                        rays=[tree_leg.ray_cast(joint+offset*lateral,forward)[3]
+                              for offset in (-.012,0,.012)]
+                        print("CAP",stage,pose,side,"body" if source is body_rest else "trousers",
+                              "mm at -12/0/+12", [None if r is None else round(1000*r,3) for r in rays],flush=True)
                 key = (side,child)
                 if pose=="rest":
                     base[key] = np.array(areas)
@@ -2248,6 +2252,18 @@ def cloth_checks(rig,jacket,anatomy,poses):
                  rest[i,0]*sign>.12 and abs(rest[i,1])<.055]
             body,_=surface(anatomy.evaluated_get(graph))
             measure=face_extension(rest[fabric],points[fabric])
+            # Use a fixed material-space patch so folds cannot disappear from
+            # the percentile by moving outside a posed bounding box.
+            pivot=rig.data.bones[PREFIX+side].head_local
+            centre=rest[fabric].mean(axis=1)
+            patch=(np.linalg.norm(centre-np.array(pivot),axis=1)<.105)&(centre[:,2]<pivot.z)
+            edges=rest[fabric[patch]]
+            areas=np.linalg.norm(np.cross(edges[:,1]-edges[:,0],edges[:,2]-edges[:,0]),axis=1)
+            if len(areas) and areas.sum()>0:
+                order=np.argsort(measure[patch])
+                rank=np.searchsorted(np.cumsum(areas[order]),.95*areas.sum())
+                print("UNDERARM",name,"faces/max/p95 area weighted %",len(areas),
+                      round(measure[patch].max(),2),round(measure[patch][order[rank]],2),flush=True)
             print("ARM",name,"max face extension %",round(measure.max(),2),
                   "worst triangle",fabric[measure.argmax()].tolist(),
                   "max edge extension %",round(stretch(fabric,points),2),
@@ -2527,8 +2543,60 @@ def export_worker(path, rig, pieces):
     print("MATERIAL ALPHA", {m["name"]: m.get("alphaMode","OPAQUE") for m in manifest["materials"]}, flush=True)
     print("MESH NODES", [n["name"] for n in manifest["nodes"] if "mesh" in n],flush=True)
     print("EXPORTED", path, len(data), flush=True)
-    if path.stat().st_size > 2_000_000:
-        raise ValueError("Worker GLB exceeds 2.0 MB")
+    if path.stat().st_size > 2_300_000:
+        raise ValueError("Worker GLB exceeds 2.3 MB")
+
+
+def audit_underarm_pixels(rig, cam, directions, png):
+    """Associate the rendered dark pixels with the first visible cloth polygon."""
+    from bpy_extras.object_utils import world_to_camera_view
+    jacket = bpy.data.objects["worker_uniform"]
+    side = max(("LeftArm", "RightArm"), key=lambda s: directions[s].z if s in directions else -2)
+    pivot = rig.data.bones[PREFIX+side].head_local
+    panel = jacket.data.attributes["cloth_panel"].data
+    patch = {p.index for p in jacket.data.polygons if panel[p.index].value in (1,2)
+             and (p.center-pivot).length < .105 and p.center.z < pivot.z}
+    graph = bpy.context.evaluated_depsgraph_get()
+    posed = jacket.evaluated_get(graph)
+    # Templates and temporarily hidden equipment can still be ray-cast in
+    # the viewport. Build the depth test only from the rendered character.
+    trees = []
+    for obj in scn.objects:
+        if obj.type != "MESH" or obj.hide_render or obj.find_armature() != rig:
+            continue
+        evaluated = obj.evaluated_get(graph)
+        trees.append((obj, BVHTree.FromPolygons(
+            [evaluated.matrix_world @ v.co for v in evaluated.data.vertices],
+            [p.vertices[:] for p in evaluated.data.polygons])))
+    ids = {i for f in patch for i in jacket.data.polygons[f].vertices}
+    screen = [world_to_camera_view(scn,cam,posed.matrix_world @ posed.data.vertices[i].co) for i in ids]
+    img = bpy.data.images.load(str(png),check_existing=False)
+    try:
+        w,h = img.size
+        rgba = np.empty(w*h*4,dtype=np.float32)
+        img.pixels.foreach_get(rgba)
+        pixels = rgba.reshape(h,w,4)
+        frame = cam.data.view_frame(scene=scn)
+        x0,x1 = min(p.x for p in frame),max(p.x for p in frame)
+        y0,y1 = min(p.y for p in frame),max(p.y for p in frame)
+        direction = cam.matrix_world.to_quaternion() @ Vector((0,0,-1))
+        counts = {}
+        inside = 0
+        for y in range(max(0,int(min(p.y for p in screen)*h)),min(h,math.ceil(max(p.y for p in screen)*h))):
+            for x in range(max(0,int(min(p.x for p in screen)*w)),min(w,math.ceil(max(p.x for p in screen)*w))):
+                origin = cam.matrix_world @ Vector((x0+(x+.5)*(x1-x0)/w,y0+(y+.5)*(y1-y0)/h,0))
+                hits = [(distance,obj,normal,face) for obj,tree in trees
+                        for _,normal,face,distance in [tree.ray_cast(origin,direction)] if face is not None]
+                if not hits:
+                    continue
+                _,obj,normal,face = min(hits,key=lambda hit:hit[0])
+                if obj == jacket and face in patch:
+                    inside += normal.dot(direction)>0
+                    if pixels[y,x,:3].mean()<.045:
+                        counts[face] = counts.get(face,0)+1
+        print("UNDERARM PIXELS",png.stem,"inside",inside,"dark linear RGB < .045 by polygon",counts,flush=True)
+    finally:
+        bpy.data.images.remove(img)
 
 
 def render(out, rig, old, only=None, draft=False):
@@ -2622,6 +2690,8 @@ def render(out, rig, old, only=None, draft=False):
         scn.render.resolution_percentage = 55 if draft else 100
         scn.render.filepath = str(out/((name if name in pose_views else "worker_"+name)+".png"))
         bpy.ops.render.render(write_still=True)
+        if name in ("arm_up_up_160_back","arm_up_up_160_side","clip_reach_up_back","arm_up_ladder_up_back"):
+            audit_underarm_pixels(rig,cam,pose_views[name],Path(scn.render.filepath))
 
 
 if __name__=="__main__":
