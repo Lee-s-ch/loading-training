@@ -1141,6 +1141,7 @@ def build_worker():
     clear_visible_skin(body,jacket)
     limit_sleeve_strain(rig,jacket,{**poses, **{n: clips[n] for n in
                         ("bend_103", "bend_117", "crouch_work", "ladder_knee")}})
+    weld_jacket_seams(rig, jacket, {**{"raised_"+k if k in clips else k: v for k, v in poses.items()}, **clips})
     cloth_checks(rig,jacket,full_anatomy,poses)
     bpy.data.objects.remove(full_anatomy,do_unlink=True)
     for obj in equipment:
@@ -1926,7 +1927,176 @@ def apply_arm_pose(rig,directions):
         aim(rig,bone,direction)
 
 
-def limit_sleeve_strain(rig,jacket,poses):
+def weld_jacket_seams(rig, jacket, poses):
+    mesh = jacket.data
+    rest = np.array([v.co[:] for v in mesh.vertices])
+    tree = KDTree(len(rest))
+    for i, point in enumerate(rest):
+        tree.insert(point, i)
+    tree.balance()
+    pairs = [(i, j) for i, point in enumerate(rest)
+             for _, j, dist in tree.find_range(point, .0005) if i < j and dist < .0005]
+    parent = list(range(len(rest)))
+    def root(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    for i, j in pairs:
+        parent[root(j)] = root(i)
+    sets = {}
+    for i in sorted({v for pair in pairs for v in pair}):
+        sets.setdefault(root(i), []).append(i)
+    panels = [set() for _ in rest]
+    codes = mesh.attributes["cloth_panel"].data
+    for face in mesh.polygons:
+        for i in face.vertices:
+            panels[i].add(codes[face.index].value)
+    counts = dict(armhole=0, yoke=0, side=0, elsewhere=0)
+    armhole = set()
+    height = mesh.attributes["yoke_height"].data
+    for members in sets.values():
+        codes_here = set.union(*(panels[i] for i in members))
+        i = members[0]
+        if {1, 2} <= codes_here:
+            kind = "armhole"
+            armhole.update(members)
+        elif 1 in codes_here and abs(height[i].value) < .025 and rest[i, 1] > 0:
+            kind = "yoke"
+        elif 1 in codes_here and abs(rest[i, 0]) > .12 and abs(rest[i, 1]) < .06:
+            kind = "side"
+        else:
+            kind = "elsewhere"
+        counts[kind] += 1
+    print("SPLIT groups", len(sets), "max members", max(map(len, sets.values()), default=0), counts, flush=True)
+    mesh.calc_loop_triangles()
+    near = {i for a in armhole for _, i, _ in tree.find_range(rest[a], .040)}
+    triangles = np.array([t.vertices[:] for t in mesh.loop_triangles
+                          if codes[t.polygon_index].value in (1, 2) and near.intersection(t.vertices)])
+    pair_ids = np.asarray(pairs, dtype=int).reshape(-1, 2)
+    locked_ids = {i for members in sets.values() for i in members}
+    fixed_edges = np.asarray([(a, b) for tri in triangles for a, b in zip(tri, np.roll(tri, 1))
+                              if a in locked_ids and b in locked_ids and np.linalg.norm(rest[a]-rest[b]) > 1.e-7],
+                             dtype=int).reshape(-1, 2)
+    def measure(stage):
+        for label, directions in poses.items():
+            apply_arm_pose(rig, directions)
+            evaluated = jacket.evaluated_get(bpy.context.evaluated_depsgraph_get())
+            xyz = np.array([v.co[:] for v in evaluated.data.vertices])
+            gap = np.linalg.norm(xyz[pair_ids[:, 0]] - xyz[pair_ids[:, 1]], axis=1)
+            stretch = face_extension(rest[triangles], xyz[triangles]).max() if len(triangles) else float("nan")
+            print("SEAM", stage, label, "gap mm / stretch %", round(1000*gap.max(initial=0), 3),
+                  round(stretch, 2), flush=True)
+            if stage == "after" and len(fixed_edges):
+                fixed = np.array([all(i in locked_ids for i in tri) for tri in triangles])
+                if fixed.any():
+                    strain = face_extension(rest[triangles[fixed]], xyz[triangles[fixed]])
+                    print("FIXED FACE", label, triangles[fixed][strain.argmax()].tolist(),
+                          "stretch %", round(strain.max(), 2), flush=True)
+                a, b = fixed_edges.T
+                ratio = np.linalg.norm(xyz[a]-xyz[b], axis=1)/np.linalg.norm(rest[a]-rest[b], axis=1)
+                worst = int(np.argmax(ratio))
+                print("FIXED EDGE", label, fixed_edges[worst].tolist(),
+                      "rest / posed mm", round(1000*np.linalg.norm(rest[a[worst]]-rest[b[worst]]), 3),
+                      round(1000*np.linalg.norm(xyz[a[worst]]-xyz[b[worst]]), 3), flush=True)
+            if label in ("bend_103", "bend_117"):
+                print("BLADE", stage, label, blade_first_hits(rig, evaluated, label), flush=True)
+        check_pose(rig, "rest")
+    measure("before")
+    groups = {g.index: g for g in jacket.vertex_groups if g.name in rig.data.bones}
+    def read(i):
+        row = {g.group: g.weight for g in mesh.vertices[i].groups if g.group in groups and g.weight > 0}
+        total = sum(row.values())
+        return {k: w/total for k, w in row.items()}
+    def write(i, row):
+        top = sorted(row, key=lambda k: (-row[k], k))[:4]
+        total = sum(row[k] for k in top)
+        for k in list(read(i)):
+            groups[k].remove([i])
+        for k in top:
+            groups[k].add([i], row[k]/total, "REPLACE")
+    locked = set()
+    for members in sets.values():
+        row = {}
+        for i in members:
+            for k, w in read(i).items():
+                row[k] = row.get(k, 0) + w
+        for i in members:
+            write(i, row)
+        locked.update(members)
+    neighbors = [[] for _ in rest]
+    for edge in mesh.edges:
+        a, b = edge.vertices
+        neighbors[a].append(b)
+        neighbors[b].append(a)
+    # Raised arm: the welded armhole moves partly with the arm, so the side panel follows it over its whole length (~30 cm, the jacket rides up as a real one does) and the sleeve over ~15 cm; a narrow band tore (5b: 400-2600 %). Underarm blend by weights: the welded seam now moves half with the arm, so blend each side's weights toward
+    # the seam's over a wide band (body side GUSSET_BODY, sleeve side GUSSET_SLEEVE, smooth falloff), instead of two
+    # 25 mm rows, so raising the arm spreads the stretch over many faces like a stretch-knit gusset under the arm.
+    GUSSET_BODY, GUSSET_SLEEVE = .30, .15
+    seam_w = {i: read(i) for i in armhole}
+    band = set()
+    for panel, reach in ((1, GUSSET_BODY), (2, GUSSET_SLEEVE)):
+        best = {i: (0., i) for i in armhole if panel in panels[i]}
+        heap = [(0., i, i) for i in best]
+        heapq.heapify(heap)
+        while heap:
+            distance, i, source = heapq.heappop(heap)
+            if distance > best.get(i, (math.inf, 0))[0]:
+                continue
+            for j in neighbors[i]:
+                if panel not in panels[j]:
+                    continue
+                path = distance + np.linalg.norm(rest[i] - rest[j])
+                if path <= reach and path < best.get(j, (math.inf, 0))[0]:
+                    best[j] = (path, source)
+                    heapq.heappush(heap, (path, j, source))
+        for j, (distance, source) in best.items():
+            if j in locked:
+                continue
+            t = 1 - distance / reach
+            blend = t * t * (3 - 2 * t)
+            if panel == 1:  # not below the waist: the hem and belt stay with the hips (crouch collided otherwise)
+                blend *= float(np.clip((rest[j][2] - 1.05) / .10, 0, 1))
+            own, target = read(j), seam_w[source]
+            write(j, {k: (1-blend)*own.get(k, 0) + blend*target.get(k, 0) for k in own.keys() | target.keys()})
+        print("GUSSET panel", panel, "vertices blended", len(best) - sum(1 for j in best if j in locked), "reach mm", 1000*reach, flush=True)
+        band.update(j for j in best if rest[j][2] > 1.10)  # the strain projection stays above the waist too
+    limit_sleeve_strain(rig, jacket, poses, locked, near | band)
+    measure("after")
+
+
+def blade_first_hits(rig, evaluated, label):
+    """Probe the magenta pixels marked in the round-5a orthographic closeup."""
+    path = HERE/"out"/"worker_body5a"/("blade_suspects_"+label.split("_")[1]+".png")
+    if not path.exists():
+        return "round-5a probe mask unavailable"
+    image = bpy.data.images.load(str(path), check_existing=False)
+    width, height = image.size
+    pixels = np.empty(width*height*4, dtype=np.float32)
+    image.pixels.foreach_get(pixels)
+    bpy.data.images.remove(image)
+    r, g, b, _ = pixels.reshape(height, width, 4).transpose(2, 0, 1)
+    ys, xs = np.where((r > 1.35*g) & (b > 1.35*g) & (r > .12))
+    direction = gear.B(.35,.55,-1).normalized()
+    orient = (-direction).to_track_quat("-Z", "Y")
+    right, up = orient @ Vector((1,0,0)), orient @ Vector((0,1,0))
+    target = rig.matrix_world @ rig.pose.bones[PREFIX+"RightShoulder"].head.lerp(
+        rig.pose.bones[PREFIX+"RightArm"].head,.7)
+    target += Vector((0,.05,-.04))
+    mesh = evaluated.data
+    tree = BVHTree.FromPolygons([evaluated.matrix_world @ v.co for v in mesh.vertices],
+                                [f.vertices[:] for f in mesh.polygons])
+    hits = back = 0
+    for x, y in zip(xs, ys):
+        origin = target + direction*5 + right*((x+.5)/width-.5)*.55 + up*((y+.5)/height-.5)*.55
+        _, normal, _, _ = tree.ray_cast(origin, -direction)
+        if normal is not None:
+            hits += 1
+            back += int(normal.dot(direction) < 0)
+    return {"rays": len(xs), "hits": hits, "back_facing": back}
+
+
+def limit_sleeve_strain(rig,jacket,poses,locked=(),armhole_band=()):
     """Project sleeve weights onto face-strain bounds for all five poses together."""
     mesh=jacket.data
     mesh.calc_loop_triangles()
@@ -1939,9 +2109,12 @@ def limit_sleeve_strain(rig,jacket,poses):
             bones.append(side+"Shoulder")
         groups=[jacket.vertex_groups[PREFIX+n] for n in bones]
         triangles=np.array([t.vertices[:] for t in mesh.loop_triangles
-                            if panels[t.polygon_index].value==2 and sign*xyz[t.vertices[0],0]>0])
+                            if sign*xyz[t.vertices[0],0]>0 and (panels[t.polygon_index].value==2
+                            or (armhole_band and panels[t.polygon_index].value==1
+                                and any(i in armhole_band for i in t.vertices)))])
         ids,tri=np.unique(triangles,return_inverse=True)
         tri=tri.reshape(-1,3)
+        movable=np.array([i not in locked for i in ids])
         weights=np.array([[sum(g.weight for g in mesh.vertices[int(i)].groups if g.group==group.index)
                            for group in groups] for i in ids])
         a,b=(xyz[ids][tri[:,1:]]-xyz[ids][tri[:,:1]]).transpose(1,0,2)
@@ -1999,6 +2172,7 @@ def limit_sleeve_strain(rig,jacket,poses):
                 rows=np.arange(len(hit))[:,None]
                 cols=np.arange(3)
                 gain=slope[rows,cols,hi]-slope[rows,cols,lo]
+                gain *= movable[corners]
                 step=(d[bad,0]-bound[hit]+.015)[:,None]*gain/(gain**2).sum(axis=1).clip(1e-10)[:,None]
                 step=np.minimum(weights[corners,hi],np.clip(step,0,.012))*.75
                 delta=np.zeros_like(weights)
@@ -2409,7 +2583,7 @@ def render(out, rig, old, only=None, draft=False):
             closeups.add(name)
             views.append((name,(.35,.55,-1),shoulder_target,.55,(700,700)))
     for name,direction,target,height,size in views:
-        if only and name not in only:
+        if only and name not in only and "worker_"+name not in only:
             continue
         if name in pose_views:
             apply_arm_pose(rig,pose_views[name])
