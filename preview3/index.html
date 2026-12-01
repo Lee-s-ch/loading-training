@@ -1386,24 +1386,16 @@ function ladderClip(onLadder) {
   if (!name && Math.abs(dy) <= 0.01 && (YB.cur === "ladder_up" ? ups : YB.cur === "ladder_down" ? downs : []).includes(w)) name = YB.cur;
   return name && YB.acts[name] ? name : null;
 }
-/* The ladder clips climb one rung (0.30 m) per 2 s, one limb at a time, "step-to": the lead foot steps up a rung, the
-   body rises onto it, the trail foot joins it. The body only rises in part of the cycle (LADDER and ladder_rise() in
-   blender/build_motions.py — change both together), so height <-> clip frame goes through this curve, and the climb
-   speed follows it (ladderRate), not a constant speed */
-const LADDER_RISE = { true: [28, 56], false: [24, 52] }, LADDER_V = 0.15; /* m/s on average: 0.30 m per 2 s */
-const ladderRise = (up, r) => { const [a, b] = LADDER_RISE[up]; return 0.05 * r / 60 + 0.95 * THREE.MathUtils.smoothstep(r, a, b); };
-const ladderFrame = (up, u) => { let lo = 0, hi = 60; for (let i = 0; i < 24; i++) { const m = (lo + hi) / 2; if (ladderRise(up, m) < u) lo = m; else hi = m; } return lo; };
-const ladderRate = (up, r) => { const [a, b] = LADDER_RISE[up], t = (r - a) / (b - a); return 0.05 + (t > 0 && t < 1 ? 0.95 * 60 * 6 * t * (1 - t) / (b - a) : 0); };
 function ybPose(dt, walking, onLadder, ladder, holdingLever) {
   if (!YB.mixer) return;
   const work = act?.motion && YB.acts[act.motion];
   const leverClip = holdingLever && YB.acts.lever_pull;
   if (ladder) {
     const up = ladder === "ladder_up";
-    // rung_phase() in build_motions.py: rung-space ankle height of a rung at f0 is .10675 (up) / .09625 (down);
-    // minus the .085 m ankle clearance, signed by travel direction, mod .30 (one rung per cycle)
-    const c = up ? 0.02175 : 0.28875, height = driver.position.y - RUNGS[0];
-    const time = ladderFrame(up, THREE.MathUtils.euclideanModulo(((up ? height : -height) + c) / 0.30, 1)) / 30;
+    // At f0, rung-space ankle Y is .55 + 27*.01 (up) or .07 - 12*.01 (down) in build_motions.py.
+    // Subtract .085 m ankle clearance, sign by travel direction, then reduce mod .60: c = .135 m both ways.
+    const c = 0.135, height = driver.position.y - RUNGS[0];
+    const time = THREE.MathUtils.euclideanModulo(((up ? height : -height) + c) / 0.60 * 2.0, 2.0);
     ybPlay(ladder, { ts: 0, time, fade: YB.cur.startsWith("ladder_") ? 0 : 0.2 }); /* blend in from walking / standing */
   } else if (onLadder && !(walking && act?.walk && Math.abs(act.walk.y - driver.position.y) < 0.02)) {
     ybPlay(YB.idle);
@@ -1797,10 +1789,7 @@ function stepAction(dt) {
   const speedUp = 1; // the driver's movements are the lesson: they play at normal speed even with "reduce motion" (only camera sway and cuts change)
   act.t += dt * speedUp;
   if (act.walk) {
-    const d = act.walk.clone().sub(driver.position), dist = d.length();
-    const lad = (YB.cur === "ladder_up" || YB.cur === "ladder_down") && Math.abs(d.y) > 0.01 && YB.acts[YB.cur];
-    /* on the ladder the climb speed follows the clip: slow while the lead foot steps, fast while he pushes up onto it */
-    const step = (lad ? LADDER_V * ladderRate(YB.cur === "ladder_up", lad.time * 30) * dist / Math.abs(d.y) : act.speed) * dt * speedUp;
+    const d = act.walk.clone().sub(driver.position), dist = d.length(), step = act.speed * dt * speedUp;
     if (!act.keep && Math.hypot(d.x, d.z) > 0.02) { let r = Math.atan2(d.x, d.z) - driver.rotation.y; r = Math.atan2(Math.sin(r), Math.cos(r)); const turn = r * Math.min(1, dt * speedUp * 9), cap = 5 * dt * speedUp; /* at most ~290 deg/s: a big turn at the start of a walk snapped the whole body round 13 deg in one frame */ driver.rotation.y += THREE.MathUtils.clamp(turn, -cap, cap); }
     if (dist <= step) { driver.position.copy(act.walk); act = null; }
     else driver.position.addScaledVector(d.normalize(), step);
@@ -1977,7 +1966,7 @@ function ladderContacts(phase, up, near) {
       ladderGrip[key + "_late"] = late; return THREE.MathUtils.lerp(ladderGrip[key], free, l); };
     const toStep = (y) => LADDER_STEPS.reduce((b, s) => (Math.abs(s + ANKLE_UP - y) < Math.abs(b + ANKLE_UP - y) ? s : b)) + ANKLE_UP;
     for (const side of ["R", "L"]) {
-      const l = lift(side === "R" ? (up ? 0 : 48) : (up ? 46 : 33)); /* hand release frames: LADDER["hands"] */
+      const l = lift(side === "R" ? (up ? 0 : 45) : (up ? 30 : 15));
       const y = held("h" + side, l, Math.min(YB.bones["h" + side].getWorldPosition(V(0, 0, 0)).y, LADDER_RAIL_TOP), (v) => v);
       /* hands on the stiles themselves (measured on tanker.glb: 0.175 m either side of the ladder centre); the stiles end
          at 3.78 m, so near the top the hands hold the stile tops instead of reaching into the air above. A releasing
@@ -1985,7 +1974,7 @@ function ladderContacts(phase, up, near) {
       handContact(side, V(LADDER_X + away * 0.06 * l, y, LADDER_Z + (side === "L" ? LADDER_STILE : -LADDER_STILE)), near);
     }
     for (const [i, side] of ["R", "L"].entries()) {
-      const l = lift(up ? (side === "R" ? 31 : 15) : (side === "R" ? 3 : 18)); /* foot release frames: LADDER lead/trail */
+      const l = lift(up ? (side === "R" ? 45 : 15) : (side === "R" ? 0 : 30));
       const y = held("f" + side, l, YB.bones["f" + side].getWorldPosition(V(0, 0, 0)).y, toStep); /* standing foot on its rung */
       const target = V(LADDER_X + 0.09, y, LADDER_Z + (side === "R" ? -0.10 : 0.10));
       const [upper, lower, foot] = workerFeet?.[i] ?? [legs[i], knees[i], knees[i].children.find((o) => o.isGroup)];
