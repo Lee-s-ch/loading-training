@@ -726,22 +726,8 @@ def turned_collar(suit, rig):
 
 
 def exterior_twill(jacket):
-    # The closed armscye returns can overlap the sleeve during rotation.
-    # glTF and the studio renderer should both show the outermost fabric front.
     for name in ("Work blouson and trousers","Gusset twill"):
-        material=jacket.data.materials[name]
-        material.use_backface_culling=True
-        tree=material.node_tree
-        output=tree.nodes.new("ShaderNodeOutputMaterial")
-        output.target="CYCLES"
-        output.is_active_output=True
-        geometry=tree.nodes.new("ShaderNodeNewGeometry")
-        mix=tree.nodes.new("ShaderNodeMixShader")
-        transparent=tree.nodes.new("ShaderNodeBsdfTransparent")
-        tree.links.new(geometry.outputs["Backfacing"],mix.inputs[0])
-        tree.links.new(tree.nodes["Principled BSDF"].outputs[0],mix.inputs[1])
-        tree.links.new(transparent.outputs[0],mix.inputs[2])
-        tree.links.new(mix.outputs[0],output.inputs["Surface"])
+        jacket.data.materials[name].use_backface_culling = False
 
 
 def finish_yoke_shading(suit):
@@ -2273,6 +2259,7 @@ def export_worker(path, rig, pieces):
     import json
     data=path.read_bytes()
     manifest=json.loads(data[20:20+int.from_bytes(data[12:16],"little")])
+    print("MATERIAL SIDES", {m["name"]: m.get("doubleSided", False) for m in manifest["materials"]}, flush=True)
     print("MATERIAL ALPHA", {m["name"]: m.get("alphaMode","OPAQUE") for m in manifest["materials"]}, flush=True)
     print("MESH NODES", [n["name"] for n in manifest["nodes"] if "mesh" in n],flush=True)
     print("EXPORTED", path, len(data), flush=True)
