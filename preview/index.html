@@ -1095,6 +1095,7 @@ for (const x of [-0.07, 0.07]) for (const z of [0.142, -0.142]) hide(box(0.045, 
 { const belt = hide(mesh(new THREE.CylinderGeometry(0.168, 0.165, 0.045, 32, 1, true), mat.harness, V(0, 0.99, 0), harness)); belt.scale.set(1.08, 1, 0.82); }
 for (const x of [-0.1, 0.1]) { mesh(new THREE.CylinderGeometry(0.088, 0.085, 0.04, 20, 1, true), mat.harness, V(x, 0.8, 0), harness); }
 const dRing = mesh(new THREE.TorusGeometry(0.04, 0.01, 8, 20), mat.steel, V(0, 1.38, -0.155), harness);
+let lanyardRing = dRing; /* where the lanyard hooks in: the worker harness's own D-ring once tex/worker.glb is loaded */
 
 // ---------- MPFB worker (tex/worker.glb, blender/build_worker.py) ----------
 const driverMeshes = [];
@@ -1268,6 +1269,20 @@ new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath("https://cdn.js
   }
   harnessParts.push(...gear);
   for (const part of harnessParts) part.visible = state.harnessOn;
+  /* The lanyard hooks into this harness's own back D-ring (its metal part between the shoulder blades) and moves with
+     the upper back: the code-built dRing stays fixed on the rig and left the hook 5-8 cm off the harness */
+  {
+    worker.updateMatrixWorld(true);
+    const want = harness.localToWorld(dRing.position.clone()), v = new THREE.Vector3(), sum = new THREE.Vector3(); let n = 0;
+    gear[0]?.traverse((m) => {
+      if (!m.isMesh || !/metal/i.test(m.material?.name ?? "")) return;
+      const pos = m.geometry.attributes.position;
+      for (let i = 0; i < pos.count; i++) { m.localToWorld(v.fromBufferAttribute(pos, i)); if (v.distanceTo(want) < 0.15) { sum.add(v); n++; } }
+    });
+    const spine = bones.get("Spine2");
+    if (n && spine) { lanyardRing = new THREE.Object3D(); lanyardRing.position.copy(sum.divideScalar(n)); scene.add(lanyardRing); spine.attach(lanyardRing); }
+    else console.warn("tex/worker.glb: harness D-ring not found, the lanyard keeps the code ring");
+  }
 }, undefined, (e) => console.warn("tex/worker.glb:", e));
 
 // ---------- Mixamo motion for the hand-built driver ----------
@@ -1635,7 +1650,7 @@ function updateLanyard() {
   if (mode !== "top") return;
   lifeHook.visible = !state.clipped;
   if (state.clipped) {
-    const ring = dRing.getWorldPosition(V(0, 0, 0));
+    const ring = lanyardRing.getWorldPosition(V(0, 0, 0));
     const ax = Math.max(-1.9, Math.min(7.0, driver.position.x));
     anchor.position.set(ax, 5.34, -0.3);
     const a = V(ax, 5.3, -0.3);
