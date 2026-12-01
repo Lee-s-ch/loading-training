@@ -425,15 +425,15 @@ def key_data():
                                                 curl="grip", hand_twist=0, pole=(.6, -.6, -.3)),
                                        L: dict(wrist=(.20, .92, .10))}))
     valve28 = merge(valve20, dict(arms=arm(R, wrist=(-.30, .99, .24))))
-    valve44 = merge(valve28, dict(spine=(0, -13, 0), arms=arm(R, twist=11, hand_twist=80,
+    valve44 = merge(valve28, dict(spine=(2, -22, 0), arms=arm(R, twist=-12, hand_twist=18,
                                                             pole=(.7, -.4, -.3), elev=4, elbow_rise=.03)))
     valve64 = dict(feet=valve10["feet"], yaw=-5, spine=(0, -3, 0), look=FORWARD,
                    arms=arm(R, wrist=(-.22, .95, .08)))
 
-    top = dict(dy=.04, heel=.05, look=BAR,
-               arms=pair(.20, 1.92, .27, palm=(0, 0, 1), finger=(0, 1, 0), curl="grip",
+    top = dict(dz=.032, dy=.025, heel=.05, look=BAR,
+               arms=pair(.20, 1.86, .25, palm=(0, 0, 1), finger=(0, 1, 0), curl="grip",
                          elev=20, protr=5, pole=(.7, -.3, .2), overhead=True))
-    chest = dict(dy=-.06, pitch=-5, spine=(-5, 0, 0), look=(0, 1.6, 1.5),
+    chest = dict(dz=-.045, dy=-.06, pitch=-5, spine=(-5, 0, 0), look=(0, 1.6, 1.5),
                  arms=pair(.20, 1.30, .26, palm=(0, -.3, 1), curl="grip", pole=(.4, -.9, -.1)))
     step = foot(R, (-.09, .085, .12))
     pull_top = merge(top, dict(feet=step))
@@ -498,16 +498,16 @@ def key_data():
                                    arms=pair(.18, .80, .12), look=(0, .9, 1.2)))),
             (26, dict(dy=.005, pitch=-1)), (30, N)),
         "bend_place": pose_sequence(
-            (0, N), (10, carry), (22, halfway), (33, place),
-            (37, merge(place, dict(arms=pair(.10, .18, .44, curl="open")))),
-            (48, merge(halfway, dict(arms=pair(.10, .55, .40, curl="relax")))),
-            (56, merge(carry, dict(arms=pair(.10, .95, .25, curl="relax")))), (66, N)),
+            (0, N), (10, carry), (15, merge(carry, dict(dy=-.085, dz=-.02, pitch=3))), (23, halfway), (33, place),
+            (37, merge(place, dict(arms=pair(.10, .24, .38, curl="open")))),
+            (51, merge(halfway, dict(arms=pair(.10, .55, .40, curl="relax")))),
+            (61, merge(carry, dict(arms=pair(.10, .95, .25, curl="relax")))), (66, N)),
         "turn_valve": pose_sequence(
             (0, N), (10, valve10), (20, valve20), (28, valve28), (44, valve44), (52, valve44),
             (56, merge(valve44, dict(arms=arm(R, twist=0, hand_twist=0, curl="open")))), (64, valve64), (72, N)),
         "pull_down": pose_sequence(
             (0, N), (8, dict(look=BAR, feet=step)),
-            (20, merge(pull_top, dict(arms=pair(.20, 1.92, .27, curl=.3)))), (26, pull_top),
+            (20, merge(pull_top, dict(arms=pair(.20, 1.86, .25, curl=.3)))), (26, pull_top),
             (40, pull_mid), (52, pull_chest), (58, pull_chest),
             (60, merge(pull_chest, dict(arms=pair(.20, 1.30, .26, curl="open")))),
             (66, dict(arms=pair(.22, 1.05, .12), look=FORWARD)), (72, N)),
@@ -515,14 +515,14 @@ def key_data():
             (0, N), (12, merge(chest, dict(arms=pair(.20, 1.30, .26, curl="open")))),
             (16, chest), (28, merge(chest, dict(dy=-.07, arms=pair(.20, 1.34, .26)))),
             (40, dict(look=BAR, arms=pair(.20, 1.64, .29, palm=(0, 0, 1), curl="grip", overhead=True))),
-            (50, top), (54, top), (56, merge(top, dict(arms=pair(.20, 1.92, .27, curl="open")))),
-            (64, dict(arms=pair(.22, 1.10, .12))), (72, N)),
+            (50, top), (54, top), (56, merge(top, dict(arms=pair(.20, 1.86, .25, curl="open")))),
+            (66, dict(arms=pair(.22, 1.10, .12))), (72, N)),
         "lever_pull": pose_sequence(
             (0, lever), (22, merge(lever, dict(pitch=-4, arms={R: dict(wrist=(-.12, 1, .325)),
                                                               L: dict(wrist=(.20, .89, .01))}))), (45, lever)),
         "reach_up": pose_sequence(
-            (0, N), (8, dict(look=HOOK, arms=arm(R, wrist=(-.20, 1.40, .15)))),
-            (20, reach), (24, merge(reach, dict(arms=arm(R, twist=40)))), (30, reach),
+            (0, N), (5, dict(look=HOOK)), (12, dict(look=HOOK, arms=arm(R, wrist=(-.23, 1.42, .25), elev=6))),
+            (20, reach), (24, merge(reach, dict(arms=arm(R, twist=18)))), (30, reach),
             (34, merge(reach, dict(arms=arm(R, curl="open")))),
             (44, dict(look=FORWARD, arms=arm(R, wrist=(-.20, 1.10, .08)))), (54, N)),
         "harness_on": pose_sequence(
@@ -865,6 +865,8 @@ class MotionBuilder:
                     y = departure + (landing - departure) * smooth(t)
                     if kind == "foot":
                         y += .06 * envelope
+                        if not up and phase in (7, 8):
+                            y -= .024 if phase == 7 else .055
                         if not up and phase >= 9:
                             y = landing + .02 * (1 - smooth((phase - 9) / 3))
                 else:

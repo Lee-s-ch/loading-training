@@ -1154,6 +1154,36 @@ def build_worker():
         tree = BVHTree.FromPolygons([v.co for v in mesh.vertices], tris, all_triangles=True)
         skin_from_suit(obj, rig, jacket, tree, tris, exact=True)
     copy_main_legs(rig, pieces)
+    # Draw each rear web between its existing sewn ends. A smooth change of
+    # influence along its length keeps adjacent rows together when the thigh lifts.
+    for loop in equipment[1:]:
+        marker = loop.data.attributes.get("rear_link")
+        if not marker:
+            continue
+        link = [v for v in loop.data.vertices if marker.data[v.index].value]
+        low, high = min(v.co.z for v in link), max(v.co.z for v in link)
+        thigh = PREFIX + ("Left" if loop.name.endswith("L") else "Right") + "UpLeg"
+        for v in link:
+            t = smooth_ramp((v.co.z-low)/(high-low))
+            for g in list(v.groups):
+                if loop.vertex_groups[g.group].name in rig.data.bones:
+                    loop.vertex_groups[g.group].remove([v.index])
+            loop.vertex_groups[thigh].add([v.index],1-t,"REPLACE")
+            loop.vertex_groups[PREFIX+"Hips"].add([v.index],t,"REPLACE")
+    for v in belt.data.vertices:
+        label = labels[str(belt.data.attributes["fit_part"].data[v.index].value)]
+        if not label.startswith("shoulder_strap"):
+            continue
+        # The lower web goes underneath the waistband. Keep the crossover
+        # immediately below the dorsal plate on the same thoracic segment.
+        if 1.0 < v.co.z < 1.105:
+            v.co.y -= math.copysign(.007*smooth_ramp((1.105-v.co.z)/.045),v.co.y)
+        if v.co.y>0 and abs(v.co.x)<.075 and 1.235<v.co.z<1.38:
+            t = smooth_ramp((.075-abs(v.co.x))/.045)*smooth_ramp((v.co.z-1.235)/.05)
+            for g in list(v.groups):
+                if belt.vertex_groups[g.group].name in rig.data.bones:
+                    belt.vertex_groups[g.group].add([v.index],g.weight*(1-t),"REPLACE")
+            belt.vertex_groups[PREFIX+"Spine2"].add([v.index],t,"ADD")
     round4_checks("after", rig, body, anatomy, jacket, equipment[0], clips)
     bpy.data.objects.remove(anatomy,do_unlink=True)
     for pose in ("rest","walk","crouch"):
@@ -1197,7 +1227,76 @@ def build_worker():
         reference = reference[np.lexsort(reference.T[::-1])]
         diff_mm = 1000 * np.linalg.norm(current - reference, axis=1).max()
         print(f"GEOMETRY jacket max vertex diff vs HEAD-build mm {diff_mm:.8f}", flush=True)
+    jacket.shape_key_add(name="Basis")
+    for side in ("Left", "Right"):
+        shoulder = rig.data.bones[PREFIX+side+"Arm"].head_local
+        sign = 1 if shoulder.x > 0 else -1
+        key = jacket.shape_key_add(name="Underarm"+side)
+        for point in key.data:
+            d = point.co-shoulder
+            radius = (d.x/.080)**2 + (d.y/.095)**2 + ((d.z+.085)/.075)**2
+            point.co.x += sign*.013*max(0., 1-radius)**2
+    for side in ("Left", "Right"):
+        pose = clips["ladder_knee"]
+        if side == "Right":
+            pose = {name.replace("Left","@").replace("Right","Left").replace("@","Right"):
+                    Vector((-d.x,d.y,d.z)) for name,d in pose.items()}
+        fit_knee_cap(rig, jacket, side, pose)
+    check_pose(rig,"rest")
+    set_cloth_pose(rig,jacket)
     return rig, old, pieces
+
+
+def fit_knee_cap(rig, jacket, side, pose):
+    shin = rig.pose.bones[PREFIX+side+"Leg"]
+    graph = bpy.context.evaluated_depsgraph_get()
+
+    def section():
+        normal = (shin.vector.normalized()+shin.parent.vector.normalized()).normalized()
+        front = shin.matrix.to_quaternion() @ shin.bone.matrix_local.to_quaternion().inverted() @ Vector((0,-1,0))
+        front = (front-normal*front.dot(normal)).normalized()
+        lateral = normal.cross(front).normalized()
+        tree,_ = surface(jacket.evaluated_get(graph))
+        radii = [tree.ray_cast(shin.head+lateral*x,front)[3] for x in (-.012,0,.012)]
+        return normal,front,lateral,np.array(radii)
+
+    check_pose(rig,"rest")
+    rest = section()[3]
+    apply_arm_pose(rig,pose)
+    normal,front,lateral,before = section()
+    target = max(.86*rest-before)
+    key = jacket.shape_key_add(name="Knee"+side)
+    evaluated = jacket.evaluated_get(graph).data
+    transforms = {g.index:rig.pose.bones[g.name].matrix.to_3x3() @
+                  rig.data.bones[g.name].matrix_local.to_3x3().inverted()
+                  for g in jacket.vertex_groups if g.name in rig.pose.bones}
+    for v in jacket.data.vertices:
+        if (v.co-shin.bone.head_local).length > .21:
+            continue
+        d = evaluated.vertices[v.index].co-shin.head
+        w = smooth_ramp((.09-abs(d.dot(lateral)))/.055)*smooth_ramp((.14-abs(d.dot(normal)))/.095)
+        w *= smooth_ramp(d.dot(front)/.025)
+        if w > 0:
+            blend = sum((transforms[g.group]*g.weight for g in v.groups if g.group in transforms),Matrix.Identity(3)*0)
+            key.data[v.index].co += blend.inverted_safe() @ (front*w*target)
+    key.value = 1
+    bpy.context.view_layer.update()
+    ratio = section()[3]/rest
+    print("KNEE cap / rest",side,ratio,flush=True)
+    if min(ratio) < .85:
+        raise ValueError("Knee corrective below 85 percent")
+    key.value = 0
+
+
+def set_cloth_pose(rig, jacket):
+    keys = jacket.data.shape_keys.key_blocks
+    for side in ("Left","Right"):
+        arm = rig.pose.bones[PREFIX+side+"Arm"]
+        shin = rig.pose.bones[PREFIX+side+"Leg"]
+        keys["Knee"+side].value = smooth_ramp((shin.vector.angle(shin.parent.vector)-.35)/1.55)
+        down = rig.pose.bones[PREFIX+"Hips"].head-rig.pose.bones[PREFIX+"Spine2"].head
+        keys["Underarm"+side].value = smooth_ramp((arm.vector.angle(down)-.7)/1.75)
+    bpy.context.view_layer.update()
 
 
 def upright_rest(rig, pieces):
@@ -2530,6 +2629,7 @@ def export_worker(path, rig, pieces):
     path.parent.mkdir(parents=True, exist_ok=True)
     bpy.ops.export_scene.gltf(
         filepath=str(path), export_format="GLB", use_selection=True,
+        export_try_sparse_sk=True, export_morph_normal=False,
         export_skins=True, export_animations=False, export_cameras=False,
         export_lights=False, export_yup=True, export_image_format="AUTO",
         export_image_quality=82, export_draco_mesh_compression_enable=True,
@@ -2662,6 +2762,7 @@ def render(out, rig, old, only=None, draft=False):
             apply_arm_pose(rig,pose_views[name])
         else:
             check_pose(rig,"rest")
+        set_cloth_pose(rig,bpy.data.objects["worker_uniform"])
         for part in ("gear_harness","gear_legloop_L","gear_legloop_R"):
             bpy.data.objects[part].hide_render = name.endswith("_off") or name in hidden
         scn.cycles.samples = 4 if draft else 20
@@ -2713,4 +2814,5 @@ if __name__=="__main__":
         for obj in pieces:
             obj.hide_render=False
         bpy.context.view_layer.update()
+        set_cloth_pose(rig,bpy.data.objects["worker_uniform"])
         export_worker(args.export.resolve(), rig, pieces)

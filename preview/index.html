@@ -914,7 +914,8 @@ new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath("https://cdn.js
 }, undefined, () => {});
 const PARK = V(4.15, 0, 0), WB = 7.45, TRUCK_X = [-8.6, 2.3], TRUCK_Z = 1.3; // rear-axle pivot at the bay, wheelbase, body outline around the pivot
 const drive = { on: false, v: 0, steer: 0, P: PARK.clone(), yaw: 0, hitAt: -9, fastAt: -9 };
-function truckHome() { return !drive.on && drive.P.distanceToSquared(PARK) < 1e-6 && Math.abs(drive.yaw) < 1e-6; }
+function wrapYaw(angle) { return Math.atan2(Math.sin(angle), Math.cos(angle)); }
+function truckHome() { return !drive.on && drive.P.distanceToSquared(PARK) < 1e-6 && Math.abs(wrapYaw(drive.yaw)) < 1e-6; }
 // truck side control box with the grounding socket
 const truckBoxCode = box(0.5, 0.32, 0.14, mat.steel, V(-1.4, 1.05, -1.2));
 const socket = cyl(0.045, 0.06, M(0x2f9e4f), V(-1.4, 1.05, -1.29)); socket.rotation.x = Math.PI / 2;
@@ -1101,6 +1102,7 @@ let lanyardRing = dRing; /* where the lanyard hooks in: the worker harness's own
 const driverMeshes = [];
 rig.traverse((o) => { if (o.isMesh) driverMeshes.push(o); });
 const harnessParts = [];
+let updateCloth = null, workerEye = null, harnessGripPoint = null;
 let updateWorkerBones = null, workerHands = null, workerFeet = null;
 new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath("https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/libs/draco/gltf/")).load("tex/worker.glb", ({ scene: worker }) => {
   const bones = new Map();
@@ -1174,9 +1176,13 @@ new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath("https://cdn.js
     if (!YB.byName) return; /* copyClip did not reset the spine this frame (no driver.glb yet): adding would pile up */
     const t = performance.now() / 1000, standW = YB.w?.[YB.idle] ?? 0;
     const breath = Math.sin(t * Math.PI / 2);
-    for (const [n, a] of [["Spine1", 0.006], ["Spine2", 0.009]]) if (bones.has(n)) turnIn(bones.get(n), X_AXIS, -a * breath);
+    for (const [n, a] of [["Spine1", 0.009], ["Spine2", 0.013]]) if (bones.has(n)) turnIn(bones.get(n), X_AXIS, -a * breath);
+    if (act?.walk && act.lead) turnIn(bones.get("Spine2"), UP, act.lead * .24);
+    if (!busy() && standW > 0) for (const n of BODY) {
+      if (/Hand(Index|Middle|Ring|Pinky)2$/.test(n)) bones.get(n).rotateX(.045 * standW * Math.sin(.83*t + (n.startsWith("Left") ? 1 : 0)));
+    }
     if (standW > 0 && bones.has("Hips") && bones.has("Spine")) {
-      const shift = Math.sin(t * Math.PI * 2 / 9) * standW * 0.018;
+      const shift = Math.sin(t * Math.PI * 2 / 9) * standW * 0.042;
       turnIn(bones.get("Hips"), Z_AXIS, shift); turnIn(bones.get("Spine"), Z_AXIS, -shift * 0.8);
     }
   };
@@ -1279,6 +1285,26 @@ new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath("https://cdn.js
       if (left) hand.hand.quaternion.multiply(_twistQ.setFromAxisAngle(UP, left));
     }
   };
+  workerEye = head;
+  const cloth = worker.getObjectByName("worker_uniform");
+  const morphMeshes = [];
+  cloth?.traverse(m => { if (m.morphTargetDictionary) morphMeshes.push(m); });
+  if (morphMeshes.length) {
+    const axis = (a,b) => b.getWorldPosition(V()).sub(a.getWorldPosition(V())).normalize();
+    updateCloth = () => {
+      for (const side of ["Left","Right"]) {
+        const direction = (a,b) => axis(bones.get(side+a),bones.get(side+b));
+        const raised = direction("Arm","ForeArm").angleTo(axis(bones.get("Spine2"),bones.get("Hips")));
+        const flex = direction("UpLeg","Leg").angleTo(direction("Leg","Foot"));
+        for (const m of morphMeshes) {
+          const knee = m.morphTargetDictionary["Knee"+side];
+          if (knee !== undefined) m.morphTargetInfluences[knee] = THREE.MathUtils.smoothstep(flex,.35,1.90);
+          const index = m.morphTargetDictionary["Underarm"+side];
+          if (index !== undefined) m.morphTargetInfluences[index] = THREE.MathUtils.smoothstep(raised,.7,2.45);
+        }
+      }
+    };
+  }
   workerHands = hands;
   workerFeet = ["Right", "Left"].map((side) => ["UpLeg", "Leg", "Foot"].map((name) => bones.get(side + name)));
   wristL = hands.L.hand;
@@ -1300,6 +1326,23 @@ new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath("https://cdn.js
       const pos = m.geometry.attributes.position;
       for (let i = 0; i < pos.count; i++) { m.localToWorld(v.fromBufferAttribute(pos, i)); if (v.distanceTo(want) < 0.15) { sum.add(v); n++; } }
     });
+    const anchors = {};
+    for (const side of ["R","L"]) for (const strap of [false,true]) {
+      const sign = side === "R" ? -1 : 1;
+      const goal = driver.localToWorld(V(sign*(strap ? .12 : .022),strap ? 1.43 : 1.27,strap ? .045 : .15));
+      let best = Infinity;
+      gear[0]?.traverse(m => {
+        if (!m.isSkinnedMesh || !(strap ? /^webbing$/i : /plastic/i).test(m.material.name)) return;
+        for (let i=0; i<m.geometry.attributes.position.count; i++) {
+          const distance = m.localToWorld(m.getVertexPosition(i,v)).distanceToSquared(goal);
+          if (distance < best) { best=distance; anchors[side+strap] = [m,i]; }
+        }
+      });
+    }
+    harnessGripPoint = (side,strap) => {
+      const anchor = anchors[side+strap];
+      return anchor && anchor[0].localToWorld(anchor[0].getVertexPosition(anchor[1],V()));
+    };
     const spine = bones.get("Spine2");
     if (n && spine) { lanyardRing = new THREE.Object3D(); lanyardRing.position.copy(sum.divideScalar(n)); scene.add(lanyardRing); spine.attach(lanyardRing); }
     else console.warn("tex/worker.glb: harness D-ring not found, the lanyard keeps the code ring");
@@ -1441,7 +1484,7 @@ function ybPose(dt, walking, onLadder, ladder, holdingLever) {
     ybPlay(YB.idle);
   } else if (onLadder) {
     /* level steps between the top rung and the deck: a few walking steps, not a standing slide */
-    ybPlay("walk_sym", { ts: act.speed / 1.45 * (act.keep ? -1 : 1) });
+    ybPlay("walk_sym", { fade: .48, ts: (act.eff ?? act.speed) / 1.45 * (act.keep ? -1 : 1) });
   } else if (work) {
     const ts = act.reverse ? -1 : 1, dur = work.getClip().duration;
     if (YB.seg !== act) {
@@ -1650,15 +1693,16 @@ function orientAlong(obj, curve, t) {
 const worn = () => state.band !== "off";
 function updateBand(force = false) {
   const md = MODES[mode], cut = state.band === "cut";
-  if (worn()) { if (band.parent !== wristL) { wristL.add(band); band.position.set(0, -0.015, 0); band.rotation.set(0, 0, 0); } }
+  const held = worn() || (act?.motion === "band_on" && act.t >= 16/30);
+  if (held) { if (band.parent !== wristL) { wristL.add(band); band.position.set(0, -0.015, 0); band.rotation.set(0, 0, 0); } }
   else if (band.parent !== scene) { scene.add(band); band.rotation.set(Math.PI / 2, 0, 0); }
-  if (!worn()) band.position.copy(md.hook).add(V(0, -0.06, 0));
+  if (!held) band.position.copy(md.hook).add(V(0, -0.06, 0));
   bypassBar.visible = state.band === "short";
-  const end = worn() ? wristL.getWorldPosition(V(0, 0, 0)).add(V(0, 0.03, 0)) : md.hook.clone();
+  const end = held ? wristL.getWorldPosition(V(0, 0, 0)).add(V(0, 0.03, 0)) : md.hook.clone();
   const key = mode + state.band + [end.x, end.y, end.z].map((v) => v.toFixed(2)).join(); // rebuild per centimetre of wrist travel
   if (!force && line.key === key) return;
   line.key = key;
-  const coil = worn() ? new Coil(md.bandStart, end, md.coil.sag, md.coil.r, md.coil.turns) : new Coil(md.bandStart, end, 0.04, 0.03, 5);
+  const coil = held ? new Coil(md.bandStart, end, md.coil.sag, md.coil.r, md.coil.turns) : new Coil(md.bandStart, end, 0.04, 0.03, 5);
   line.coil = coil;
   const tA = cut ? 0.64 : 0.84, tB = 0.86;
   const partA = new Part(coil, 0, tA, cut ? md.drop : 0);
@@ -1820,7 +1864,11 @@ function stepAction(dt) {
     if (!act.dyn && !act.now) { act.fromWalk = lastWasWalk; lastWasWalk = !!act.walk; } /* a walk that follows a walk does not start from standing */
     if (act.dyn) { queue.unshift(...act.dyn()); act = null; if (!busy()) { state.running = -1; render(); } return; }
     if (act.now) { act.now(); act = null; if (!busy()) state.running = -1; render(); return; }
-    if (act.face) { act.from = driver.rotation.y; let d = (act.yaw ?? angleTo(act.face)) - act.from; d = Math.atan2(Math.sin(d), Math.cos(d)); act.to = act.from + d; look.target = act.face.clone(); }
+    if (act.face) { act.from = driver.rotation.y; let d = (act.yaw ?? angleTo(act.face)) - act.from; d = Math.atan2(Math.sin(d), Math.cos(d)); act.to = act.from + d;
+      if (Math.abs(d) > Math.PI/4 && workerFeet) {
+        act.pivots = workerFeet.map(chain => chain[2].getWorldPosition(V()).sub(driver.position));
+        act.turnDuration = .65 + .24*Math.abs(d);
+      } look.target = act.face.clone(); }
     if (act.walk) look.target = null;
     if (act.motion) {
       state.reach = !act.left && (act.up ? "up" : true);
@@ -1838,14 +1886,14 @@ function stepAction(dt) {
       if (!act.fromWalk) ease = Math.min(ease, 0.35 + 0.65 * THREE.MathUtils.smoothstep(act.t, 0, 0.45));
       if (!queue.find((q) => !q.now)?.walk) ease = Math.min(ease, 0.35 + 0.65 * THREE.MathUtils.smoothstep(dist, 0, 0.7));
     }
-    act.eff = act.speed * ease;
+    act.eff = act.speed * ease * (act.keep || Math.abs(d.y) > .02 ? 1 : 1 + .025*Math.sin(gait));
     const step = act.eff * dt * speedUp;
-    if (!act.keep && Math.hypot(d.x, d.z) > 0.02) { let r = Math.atan2(d.x, d.z) - driver.rotation.y; r = Math.atan2(Math.sin(r), Math.cos(r)); const turn = r * Math.min(1, dt * speedUp * 9), cap = 5 * dt * speedUp; /* at most ~290 deg/s: a big turn at the start of a walk snapped the whole body round 13 deg in one frame */ driver.rotation.y += THREE.MathUtils.clamp(turn, -cap, cap); }
+    if (!act.keep && Math.hypot(d.x, d.z) > 0.02) { let r = Math.atan2(d.x, d.z) - driver.rotation.y; r = Math.atan2(Math.sin(r), Math.cos(r)); act.lead = THREE.MathUtils.clamp(r, -.85, .85); const turn = r * Math.min(1, dt * speedUp * 9), cap = 5 * dt * speedUp; /* at most ~290 deg/s: a big turn at the start of a walk snapped the whole body round 13 deg in one frame */ driver.rotation.y += THREE.MathUtils.clamp(turn, -cap, cap); }
     if (dist <= step) { driver.position.copy(act.walk); act = null; }
     else driver.position.addScaledVector(d.normalize(), step);
     gait += Math.min(dist, step) * 4.5; sfx.step(gait); // one stride cycle per ~1.4 m
   } else if (act.face) {
-    const k = Math.min(1, act.t / 0.4), e = k * k * (3 - 2 * k);
+    const k = Math.min(1, act.t / (act.turnDuration ?? 0.4)), e = k * k * (3 - 2 * k);
     driver.rotation.y = act.from + (act.to - act.from) * e;
     if (k >= 1) act = null;
   } else if (act.motion) {
@@ -1927,13 +1975,13 @@ function contactIK(upper, lower, end, target, weight, offset = V(0, 0, 0), keepW
   [upper, lower, end].forEach((o, i) => o.quaternion.copy(base[i].slerp(o.quaternion, weight)));
 }
 const HAND_IK = {
-  press_chest: [0.27, 0.53, 0.97, 1.2], touch_rod: [0.27, 0.6, 1.1, 1.4],
+  press_chest: [0.27, 0.53, 0.97, 1.2], touch_rod: [0.13, 0.6, 1.1, 1.55],
   turn_valve: [0.33, 0.67, 1.73, 2.13], reach_up: [0.27, 0.67, 1.13, 1.47],
   /* the loading arm: the hand keeps the handle while the arm swings down / up after the contact, letting go only at the
      very end (it used to let go right after pushing and threw the bare arm up over the head) */
   pull_down: [0.27, 0.67, 2.25, 2.4], push_up: [0.4, 0.67, 2.25, 2.4],
   bend_place: [0.6, 0.73, 1.17, 1.6], /* lets go from the moment the chock is down, slowly as he straightens up */
-  band_on: [8 / 30, 16 / 30, 20 / 30, 24 / 30], band_off: [25 / 30, 34 / 30, 36 / 30, 1.6],
+  band_on: [3 / 30, 16 / 30, 20 / 30, 30 / 30], band_off: [25 / 30, 34 / 30, 36 / 30, 1.6],
 };
 function indexTip(hand) {
   // The worker exports three index bones. Extend the last phalanx to its tip.
@@ -1973,7 +2021,44 @@ function smoothArms(dt) {
   if (!workerHands) { limitTurn([arms.L?.sh, arms.L?.el, arms.R?.sh, arms.R?.el], 12 * dt); return; }
   /* legs too: an IK target that changes between two frames (first step down the ladder) straightened the knee 46 deg
      in one frame; real legs stay under ~6 rad/s even walking */
-  limitTurn([...Object.values(workerHands).flatMap((w) => [w.arm, w.forearm, w.hand]), ...(workerFeet ?? []).flat()], 9 * dt);
+  limitTurn(Object.values(workerHands).flatMap((w) => [w.arm, w.forearm, w.hand]), (act?.motion === "bend_place" ? 2.7 : act?.motion === "turn_valve" ? 3.2 : 9) * Math.min(dt,act?.motion === "turn_valve" ? .025 : .05));
+  // Limit actual palm travel after the joint solver. The previous palm is
+  // recorded even during the preceding action, including the approach walk.
+  const precise = ["touch_rod","band_on","band_off"].includes(act?.motion) || ["plug","connector"].includes(act?.action);
+  for (const w of Object.values(workerHands)) {
+    const palm = () => {
+      const wrist = w.hand.getWorldPosition(V());
+      return wrist.clone().add(w.middle.getWorldPosition(V()).sub(wrist).setLength(.09));
+    };
+    const current = palm();
+    const maxStep = precise ? Math.min(.028,1.45*dt) : .075;
+    if ((precise || act?.motion === "turn_valve" || w.releasing) && w.lastPalm) {
+      const delta = current.clone().sub(w.lastPalm);
+      const step = precise || w.releasing ? Math.min(.028,1.45*dt) : maxStep;
+      w.releasing = precise || (w.releasing && delta.length() > step);
+      if (delta.length() > step) {
+        const target = w.lastPalm.clone().add(delta.setLength(step));
+        const offset = current.clone().sub(w.hand.getWorldPosition(V()));
+        contactIK(w.arm,w.forearm,w.hand,target,1,offset,1,null,ARM_REACH);
+        for (const bone of [w.arm,w.forearm,w.hand]) bone.userData.prevQ?.copy(bone.quaternion);
+      }
+    }
+    w.lastPalm = palm();
+  }
+  limitTurn((workerFeet ?? []).flat(), 9*dt);
+  for (const chain of workerFeet ?? []) {
+    const ankle = chain[2], position = ankle.getWorldPosition(V());
+    const previous = ankle.userData.ladderHeight;
+    if (YB.cur === "ladder_up" && previous !== undefined) {
+      const limit = Math.min(.042, 2.4*dt);
+      if (position.y > previous + limit) {
+        position.y = previous + limit;
+        contactIK(...chain,position,1);
+        for (const bone of chain) bone.userData.prevQ.copy(bone.quaternion);
+      }
+    }
+    ankle.userData.ladderHeight = YB.cur === "ladder_up" ? ankle.getWorldPosition(position).y : undefined;
+  }
 }
 function limitTurn(bones, cap) {
   for (const b of bones) {
@@ -1984,12 +2069,19 @@ function limitTurn(bones, cap) {
     b.updateMatrixWorld(true);
   }
 }
+let standingFeet = null;
 const ladderGrip = {}; /* latched heights of the gripping hands and standing feet, per limb */
 const LADDER_STEPS = [0, 0.93, ...[1.3, 1.6, 1.9, 2.2, 2.5, 2.8, 3.1, 3.4]], ANKLE_UP = 0.085; /* ground, bumper step, rungs */
 function poseContacts(ladder, holdingLever) {
   /* the climbing clip blends in and out (ybWeights); the hands and feet on the ladder follow that same weight, so they
      leave the stiles and rungs gradually at the top and bottom instead of snapping to the next pose */
   const lad = ladder || ["ladder_up", "ladder_down"].find((n) => YB.w[n] > 0);
+  if (workerFeet && !lad && !busy() && !manualMoving && !jump.h && !jump.v && !drive.on && (YB.w[YB.idle] ?? 0) > .98) {
+    if (!standingFeet || standingFeet.root.distanceToSquared(driver.position) > .0001) {
+      standingFeet = {root:driver.position.clone(), points:workerFeet.map(chain => chain[2].getWorldPosition(V()))};
+    }
+    workerFeet.forEach((chain,i) => contactIK(...chain,standingFeet.points[i],1));
+  } else standingFeet = null;
   if (!lad) for (const k of Object.keys(ladderGrip)) delete ladderGrip[k];
   if (lad) {
     const phase = YB.acts[lad].time * 30;
@@ -1997,7 +2089,35 @@ function poseContacts(ladder, holdingLever) {
     /* stepping onto / off the ladder he is still up to 0.7 m from it: reach for rails and rungs only as he closes in */
     const near = (1 - THREE.MathUtils.smoothstep(Math.abs(driver.position.x - LADDER_X), 0.4, 0.62)) * Math.min(1, YB.w[lad] ?? 0);
     if (near > 0) ladderContacts(phase, up, near);
+    const bottom = act?.walk === S.ladderFoot && act.keep && driver.position.y < .28;
+    if (bottom && workerFeet) {
+      const progress = 1 - driver.position.y/.28;
+      for (const [i,chain] of workerFeet.entries()) {
+        const weight = THREE.MathUtils.smoothstep(progress,i*.36,.58+i*.36);
+        const spot = S.ladderFoot.clone().add(V(0,ANKLE_UP,i ? .105 : -.105));
+        contactIK(...chain,spot,weight);
+      }
+    }
     if (ladder) return;
+  }
+  if (workerFeet && act?.walk === S.ladderExit && !act.keep && Math.abs(driver.position.y-TOPY)<.035 && driver.position.x>S.ladderExit.x) {
+    const t = THREE.MathUtils.clamp((S.ladderLip.x-driver.position.x)/(S.ladderLip.x-S.ladderExit.x),0,1);
+    for (const [i,chain] of workerFeet.entries()) {
+      const p = THREE.MathUtils.smoothstep(t,i*.38,.6+i*.38);
+      const spot = S.ladderLip.clone().lerp(S.ladderExit,p);
+      spot.z += i ? .105 : -.105;
+      spot.y += ANKLE_UP + .065*Math.sin(Math.PI*p);
+      contactIK(...chain,spot,THREE.MathUtils.smoothstep(t,0,.15)*(1-THREE.MathUtils.smoothstep(t,.84,1)));
+    }
+  }
+  if (act?.pivots) {
+    const t = Math.min(1,act.t/act.turnDuration), delta = act.to-act.from;
+    workerFeet.forEach((chain,i) => {
+      const phase = THREE.MathUtils.clamp(2*t-(delta>0 ? i : 1-i),0,1);
+      const spot = act.pivots[i].clone().applyAxisAngle(UP,delta*THREE.MathUtils.smoothstep(phase,0,1)).add(driver.position);
+      spot.y += .052*Math.sin(Math.PI*phase)**2;
+      contactIK(...chain,spot,1);
+    });
   }
   poseWorkContacts(holdingLever);
 }
@@ -2028,7 +2148,10 @@ function ladderContacts(phase, up, near) {
     }
     for (const [i, side] of ["R", "L"].entries()) {
       const l = lift(up ? (side === "R" ? 45 : 15) : (side === "R" ? 0 : 30));
-      const y = held("f" + side, l, YB.bones["f" + side].getWorldPosition(V(0, 0, 0)).y, toStep); /* standing foot on its rung */
+      let y = held("f" + side, l, YB.bones["f" + side].getWorldPosition(V(0, 0, 0)).y, toStep); /* standing foot on its rung */
+      const previous = ladderGrip["ankle"+side];
+      if (previous !== undefined) y = previous + THREE.MathUtils.clamp(y-previous,-.032,.032);
+      ladderGrip["ankle"+side] = y;
       const target = V(LADDER_X + 0.09, y, LADDER_Z + (side === "R" ? -0.10 : 0.10));
       const [upper, lower, foot] = workerFeet?.[i] ?? [legs[i], knees[i], knees[i].children.find((o) => o.isGroup)];
       contactIK(upper, lower, foot, target, near * (1 - 0.5 * l)); /* a stepping foot eases partly off the rung and back on */
@@ -2036,6 +2159,28 @@ function ladderContacts(phase, up, near) {
 }
 function poseWorkContacts(holdingLever) {
   const clip = act?.motion ?? (holdingLever && !act?.walk && !manualMoving ? "lever_pull" : null);
+  if (harnessGripPoint && (clip === "harness_on" || clip === "harness_off")) {
+    const f = act.t*30;
+    if (clip === "harness_on" && f >= 58 && harnessHold.held) {
+      rackHarness.visible = false;
+      for (const part of harnessParts) part.visible = true;
+    }
+    const intervals = clip === "harness_on" ? [[58,68,69,77,true],[69,78,84,90,false]]
+      : [[0,10,15,23,false],[19,30,32,42,true]];
+    for (const [a,b,c,d,strap] of intervals) {
+      const w = THREE.MathUtils.smoothstep(f,a,b)*(1-THREE.MathUtils.smoothstep(f,c,d));
+      if (w) for (const side of ["R","L"]) {
+        const point = harnessGripPoint(side,strap);
+        if (point) {
+          const hand = workerHands[side], wrist = hand.hand.getWorldPosition(V());
+          const offset = hand.middle.getWorldPosition(V()).sub(wrist).setLength(.09);
+          const pole = V(side === "L" ? .5 : -.5,-1,-.4).applyQuaternion(worldQ(driver));
+          contactIK(hand.arm,hand.forearm,hand.hand,point,w,offset,1,pole,ARM_REACH);
+        }
+      }
+    }
+    return;
+  }
   const window = HAND_IK[clip];
   if (!window && clip !== "crouch_work" && clip !== "lever_pull") return;
   const time = act?.reverse ? act.duration - act.t : act?.t ?? 0;
@@ -2055,6 +2200,10 @@ function poseWorkContacts(holdingLever) {
     for (const side of ["R", "L"]) {
       handContact(side, target.clone().add(V(side === "R" ? -0.09 : 0.09, 0.06, 0).applyQuaternion(worldQ(driver))), weight);
     }
+  } else if (workerHands && (clip === "band_on" || clip === "band_off")) {
+    const w = workerHands.L;
+    const ringOffset = V(0,-.015,0).applyQuaternion(worldQ(w.hand));
+    contactIK(w.arm,w.forearm,w.hand,target.clone().add(V(0,-.06,0)),weight,ringOffset,1,null,ARM_REACH);
   } else handContact(act?.left ? "L" : "R", target, weight, clip === "press_chest");
 }
 const RUNGS = [1.3, 1.6, 1.9, 2.2, 2.5, 2.8, 3.1, 3.4], LADDER_X = 6.23, LADDER_Z = -0.45, LADDER_RAIL_TOP = 3.74, LADDER_STILE = 0.175;
@@ -2126,6 +2275,10 @@ function poseDriver(dt) {
     let a = Math.atan2(d.x, d.z) - driver.rotation.y; a = Math.atan2(Math.sin(a), Math.cos(a));
     hy = Math.max(-0.7, Math.min(0.7, a)); hx = Math.max(-0.5, Math.min(0.6, -Math.atan2(d.y, Math.max(0.3, Math.hypot(d.x, d.z)))));
   }
+  if (!busy() && !walking && !holdingLever && !drive.on) {
+    const t = performance.now()/1000, wave = Math.sin(t*.42);
+    hy += .36 * wave**5; hx += .055*Math.sin(t*.65)*wave**4;
+  } else if (walking && !climbing && !gaze) hy += (act?.lead ?? 0)*.55;
   if (climbing) hx = -0.35;
   ease(headG, "y", hy, Math.min(1, dt * 6)); ease(headG, "x", hx, Math.min(1, dt * 6));
   torso.scale.y = 1 + (walking ? 0 : Math.sin(performance.now() / 700) * 0.008);
@@ -2242,7 +2395,7 @@ function workAt(target, fn, o) {
     fn();
     staticDischarge(contactTarget, o.left ? "L" : "R", o.clip === WORK_CLIPS.button);
   };
-  const phase = (motion, duration, contact, extras = {}) => ({ motion, duration, contact, left: o.left, up: o.up,
+  const phase = (motion, duration, contact, extras = {}) => ({ motion, duration, contact, action: o.action, left: o.left, up: o.up,
     target: o.target, apply, fade: 0.2, ...extras });
   if (o.clip === "crouch") return [
     phase("crouch_down", 1),
@@ -2569,6 +2722,7 @@ function followCam(a) {
 }
 function fpCam(dt) {
   const eye = driver.position.clone().add(V(0, 1.6 + rig.position.y, 0));
+  if (workerEye) { workerEye.getWorldPosition(eye); eye.y += .095; }
   const walking = !!((act && act.walk) || manualMoving);
   if (busy() && performance.now() - fp.dragAt > 1500) {
     let wantYaw = driver.rotation.y, wantPitch = -0.14;
@@ -2576,7 +2730,8 @@ function fpCam(dt) {
       const dy = act.walk.y - driver.position.y, dh = Math.hypot(act.walk.x - driver.position.x, act.walk.z - driver.position.z);
       wantPitch = dy > 0.05 && dy > dh * 0.8 ? 0.55 : dy < -0.05 && -dy > dh * 0.8 ? -0.75 : -0.14; // up the ladder, down the ladder, ahead
     } else if (look.target) {
-      const d = look.target.clone().sub(eye), h = Math.hypot(d.x, d.z);
+      const sight = act?.motion && workerHands ? look.target.clone().lerp((act.left ? workerHands.L : workerHands.R).hand.getWorldPosition(V()),.30) : look.target;
+      const d = sight.clone().sub(eye), h = Math.hypot(d.x, d.z);
       if (h > 0.05) wantYaw = Math.atan2(d.x, d.z);
       wantPitch = Math.max(-1.1, Math.min(1.0, Math.atan2(d.y, Math.max(h, 0.3))));
     }
@@ -2586,8 +2741,14 @@ function fpCam(dt) {
   } else if (!busy()) driver.rotation.y = fp.yaw;
   const f = V(Math.sin(fp.yaw), 0, Math.cos(fp.yaw));
   const bob = walking && !reduceMotion ? Math.sin(gait * 2) * 0.018 : 0, sway = walking && !reduceMotion ? Math.sin(gait) * 0.012 : 0;
-  camera.position.copy(eye).addScaledVector(f, 0.12).add(V(0, bob, 0));
+  camera.position.copy(eye).addScaledVector(f, act?.motion ? .045 : .12).add(V(0, bob, 0));
   camera.rotation.set(fp.pitch, fp.yaw + Math.PI, sway * 0.4, "YXZ");
+  if (act?.motion && workerHands && performance.now() - fp.dragAt > 1500) {
+    const forward = camera.getWorldDirection(V());
+    const hand = (act.left ? workerHands.L : workerHands.R).hand.getWorldPosition(V());
+    const depth = hand.sub(camera.position).dot(forward);
+    camera.position.addScaledVector(forward,-THREE.MathUtils.clamp(camera.near+.10-depth,0,.12));
+  }
 }
 document.querySelectorAll("[data-view]").forEach((b) => b.addEventListener("click", () => goView(b.dataset.view)));
 controls.addEventListener("start", () => { if (currentView === "follow" || tween) { tween = null; currentView = "free"; pressView(""); } });
@@ -2855,7 +3016,7 @@ const ITEMS = [
     return worn() ? { label: "접지 밴드 풀어 걸어두기", run: () => doAct(MODES[mode].hook, () => setBand("off"), { action: "band", left: true, clip: WORK_CLIPS.bandOff }) }
       : { label: "접지 밴드 착용 (맨살)", run: () => doAct(MODES[mode].hook, () => setBand("skin"), { action: "band", left: true, clip: WORK_CLIPS.bandOn }) };
   } },
-  { id: "connector", info: "cable", meshes: () => [connA, connB, ringA, ringB], pos: () => connA.position, avail: () => state.band === "cut" && { label: "분리형 커넥터 다시 연결", run: () => doAct(connA.position.clone(), () => { setBand("skin"); log("커넥터 재연결"); }, { action: "connector" }) } },
+  { id: "connector", info: "cable", meshes: () => [connA, connB, ringA, ringB], pos: () => connA.position, avail: () => state.band === "cut" && { label: "분리형 커넥터 다시 연결", run: () => doAct(connA.position.clone(), () => { setBand("skin"); log("커넥터 재연결"); }, { action: "connector", byHeight: true, target: () => connA.getWorldPosition(V()) }) } },
   { id: "ulc", info: "ulc", meshes: () => [ulcBox, readyBtn], pos: () => ULC_POS, avail: () => {
     if (mode !== "top") return null;
     if (!state.onTop) return { label: "상부 LC: 유조차 위에서 조작", blocked: true };
@@ -2885,7 +3046,7 @@ function fightFire() {
   if (act?.motion) state.reach = state.reachL = false;
   queue.length = 0; act = null; autoHold = false; pendingStop = false; hoseHold.restore = null; setAuto(false); scen.on = false; setCap(""); fx.fighting = true;
   log("화재 진압 우선: 가장 가까운 소화기로 이동", "w");
-  queue.push(...(state.onTop ? descendSeq() : driver.position.y > 0.05 ? [walk(S.ladderFoot, 0.6, true), walk(S.rear)] : []), dyn(() => [walk(V(extNear().x, 0, -2.55), 2.4)]), now_(() => log("전용 소화기 확보")),
+  queue.push(...(state.onTop ? descendSeq() : driver.position.y > 0.05 ? [walk(S.ladderFoot, 0.6, true), walk(S.rear)] : []), dyn(() => [walk(V(extNear().x, 0, -2.55), 2.85)]), now_(() => log("전용 소화기 확보")),
     face(fx.fire.src.clone()), now_(() => { state.reach = true; fx.spray = { t: 1.6, out: false }; log("전용 소화기 분사", "g"); }),
     wait(1.6, () => { state.reach = false; fx.fighting = false; render(); }));
   render();
@@ -3574,7 +3735,7 @@ function updateDrive(dt) {
   else drive.v -= Math.sign(drive.v) * Math.min(Math.abs(drive.v), 0.9 * dt);            // coast to a stop
   drive.steer += (st * 0.5 - drive.steer) * Math.min(1, dt * 2.5);
   const P0 = drive.P.clone(), y0 = drive.yaw;
-  drive.yaw += (drive.v / WB) * Math.tan(drive.steer) * dt;
+  drive.yaw = wrapYaw(drive.yaw + (drive.v / WB) * Math.tan(drive.steer) * dt);
   drive.P.x -= Math.cos(drive.yaw) * drive.v * dt; drive.P.z += Math.sin(drive.yaw) * drive.v * dt;
   if (truckHits()) {
     drive.P.copy(P0); drive.yaw = y0;
@@ -3589,7 +3750,7 @@ function updateDrive(dt) {
 }
 function chaseCam(a) { controls.target.lerp(atTruck(-3.5, 2.0, 0), a); camera.position.lerp(atTruck(10, 5.4, 0), a); }
 function cabCam() { camera.position.copy(atTruck(-8.6, 2.45, 0.45)); camera.rotation.set(-0.06, drive.yaw + Math.PI / 2, 0, "YXZ"); }
-const nearPark = () => Math.abs(drive.P.x - PARK.x) < 0.6 && Math.abs(drive.P.z) < 0.35 && Math.abs(drive.yaw) < 0.06 && Math.abs(drive.v) < 0.3;
+const nearPark = () => Math.abs(drive.P.x - PARK.x) < 0.6 && Math.abs(drive.P.z) < 0.35 && Math.abs(wrapYaw(drive.yaw)) < 0.06 && Math.abs(drive.v) < 0.3;
 function driveText() {
   if (nearPark()) return "출하 위치 정차 · E: 시동 끄고 하차";
   const d = drive.P.x - PARK.x, kmh = Math.abs(drive.v * 3.6).toFixed(0);
@@ -3720,6 +3881,7 @@ function frame(nowMs) {
   updateWorkerBones?.(dt);
   poseContacts(ladder, holdingLever);
   smoothArms(dt);
+  updateCloth?.();
   if (harnessHold.held) updateRackHarness();
   if (T.chock.held) chock.position.copy(posOf(T.chock)); /* follow this frame's hand, not last frame's */
   if (T.plug.held) updatePlug();
