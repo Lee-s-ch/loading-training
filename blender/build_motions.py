@@ -418,7 +418,7 @@ def key_data():
     halfway = merge(carry, dict(dy=-.32, pitch=28, spine=(14, 0, 0), arms=pair(.10, .55, .40)))
     place = dict(height=.45, dy=-.56, dz=-.04, pitch=40, spine=(25, 0, 0), heel=.04,
                  leg_pole=(.35, 0, 1), look=CHOCK,
-                 arms=merge(pair(.10, .18, .44, protr=20, curl=.5), INWARD))
+                 arms=merge(pair(.10, .24, .38, protr=20, curl=.5), INWARD))  # elbow kept soft (~150 deg): .18/.44 locked the arm straight and the page IK then folded it 58 deg in 0.1 s
 
     valve10 = dict(look=G, yaw=-15, spine=(0, -10, 0), feet=foot(R, (-.11, .085, .03), toe=-25))
     valve20 = merge(valve10, dict(arms={R: dict(wrist=G, palm=(0, -1, 0), twist=-45,

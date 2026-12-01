@@ -1873,7 +1873,7 @@ function setWorldQ(o, q) {
 // keepWorld: how much the end bone keeps its world rotation (1 for feet: soles stay level; 0 for hands: the hand
 // follows the forearm, otherwise the wrist and forearm twist as the arm moves). The offset (palm/fingertip) is carried
 // in the end bone's frame, and two passes let it settle after the hand has turned with the arm.
-function contactIK(upper, lower, end, target, weight, offset = V(0, 0, 0), keepWorld = 1, prefPole = null) {
+function contactIK(upper, lower, end, target, weight, offset = V(0, 0, 0), keepWorld = 1, prefPole = null, reach = 1) {
   const base = [upper, lower, end].map((o) => o.quaternion.clone());
   const endQ = worldQ(end);
   const offLocal = offset.clone().applyQuaternion(endQ.clone().invert());
@@ -1885,7 +1885,7 @@ function contactIK(upper, lower, end, target, weight, offset = V(0, 0, 0), keepW
     const upperDir = elbow.clone().sub(shoulder), lowerDir = wrist.clone().sub(elbow);
     const l1 = upperDir.length(), l2 = lowerDir.length();
     const axis = target.clone().sub(offLocal.clone().applyQuaternion(worldQ(end))).sub(shoulder);
-    const d = THREE.MathUtils.clamp(axis.length(), Math.abs(l1 - l2) + 1e-5, l1 + l2);
+    const d = THREE.MathUtils.clamp(axis.length(), Math.abs(l1 - l2) + 1e-5, (l1 + l2) * reach); /* reach < 1: the limb never locks dead straight */
     const line = wrist.clone().sub(shoulder).normalize();
     if (axis.lengthSq() < 1e-10) axis.copy(line);
     axis.normalize();
@@ -1931,7 +1931,7 @@ const HAND_IK = {
   /* the loading arm: the hand keeps the handle while the arm swings down / up after the contact, letting go only at the
      very end (it used to let go right after pushing and threw the bare arm up over the head) */
   pull_down: [0.27, 0.67, 2.25, 2.4], push_up: [0.4, 0.67, 2.25, 2.4],
-  bend_place: [0.6, 0.73, 1.27, 1.6],
+  bend_place: [0.6, 0.73, 1.17, 1.6], /* lets go from the moment the chock is down, slowly as he straightens up */
   band_on: [8 / 30, 16 / 30, 20 / 30, 24 / 30], band_off: [25 / 30, 34 / 30, 36 / 30, 1.6],
 };
 function indexTip(hand) {
@@ -1946,6 +1946,9 @@ function rightPalm() {
   const wrist = w.hand.getWorldPosition(V(0, 0, 0));
   return wrist.add(w.middle.getWorldPosition(V(0, 0, 0)).sub(wrist).setLength(0.09));
 }
+/* a reaching arm keeps a soft elbow (~165 deg) instead of locking straight: placing the chock and then straightening up,
+   the hand stayed on the far target and the rising torso pulled the arm dead straight (180 deg) */
+const ARM_REACH = 0.991;
 function handContact(side, target, weight, point = false) {
   const w = workerHands?.[side];
   if (w) {
@@ -1953,11 +1956,11 @@ function handContact(side, target, weight, point = false) {
     const offset = point ? indexTip(w).sub(wrist)
       : w.middle.getWorldPosition(V(0, 0, 0)).sub(wrist).setLength(0.09);
     const elbowSide = V(side === "L" ? 0.5 : -0.5, -1, -0.4).applyQuaternion(worldQ(driver)); /* down, outward, a little back */
-    contactIK(w.arm, w.forearm, w.hand, target, weight, offset, 0, elbowSide);
+    contactIK(w.arm, w.forearm, w.hand, target, weight, offset, 0, elbowSide, ARM_REACH);
   } else {
     const a = arms[side];
     const offset = V(0, point ? -0.12 : -0.09, 0).applyQuaternion(worldQ(a.hand));
-    contactIK(a.sh, a.el, a.hand, target, weight, offset);
+    contactIK(a.sh, a.el, a.hand, target, weight, offset, 1, null, ARM_REACH);
   }
 }
 /* last line of defence after the hand IK: the solver can settle on a different elbow or palm turn from one frame to the
