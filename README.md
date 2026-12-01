@@ -14,14 +14,14 @@
 | `questions.js` | 단계별 설명과 시험 오답·이유 (검토 후 수정) |
 | `app.css` | 화면 스타일 |
 | `tex/` | 하늘·콘크리트 등 텍스처 (Poly Haven, CC0), 기사 동작 `driver.glb` (Adobe Mixamo 뼈대·동작, Mixamo 이용 조건에 따라 사용), 유조차 `tanker.glb` (자체 제작, `blender/build_tanker.py`로 생성), 출하대 `bay.glb` (`build_bay.py`), 캐노피·주변 시설 `canopy.glb` (`build_canopy.py`), LC·접지함·로딩암 등 장비 `equipment.glb` (`build_equipment.py`, 공통 함수 `preview_model.py`. 글자·화면·상태등과 모양이 바뀌는 케이블·호스는 코드 그대로), 기사 `worker.glb` (`build_worker.py`: 블렌더 확장 MPFB로 만든 사람 몸에 MakeHuman 시스템 에셋(CC0)의 피부·눈·머리·작업복을 입히고, 조끼·안전대·헬멧·안전화는 자체 제작. 하나로 이어진 몸을 Mixamo 뼈대로 움직이고, 뼈대는 페이지의 관절을 따라감) |
-| `blender/` | 3D 모델을 만드는 블렌더 스크립트. 블렌더 5.3에서 `blender -b -P blender/build_tanker.py -- --export tex/tanker.glb`로 다시 만든다. 조명용 HDRI는 Poly Haven `overcast_industrial_courtyard`(CC0)를 `blender/assets/`에 받아 쓴다(git 제외). 기사(`build_worker.py`)는 블렌더 확장 MPFB와 MakeHuman 시스템 에셋 팩(`makehuman_system_assets_cc0.zip`, MPFB에 설치)이 필요하다 |
+| `blender/` | 3D 모델을 만드는 블렌더 스크립트. 블렌더 5.3에서 `blender -b -P blender/build_tanker.py -- --export tex/tanker.glb`로 다시 만든다. 조명용 HDRI는 Poly Haven `overcast_industrial_courtyard`(CC0)를 `blender/assets/`에 받아 쓴다(git 제외). 기사(`build_worker.py`)는 블렌더 확장 MPFB와 MakeHuman 시스템 에셋 팩(`makehuman_system_assets_cc0.zip`, MPFB에 설치)이 필요하다. 다리 가중치는 메인 시절 모델(커밋 `33b8502`의 `preview3/tex/worker.glb`)에서 복사하므로 git 기록이 있어야 다시 만들 수 있다(없으면 빌드가 멈춤). |
 | `preview3/` | 배포 전 미리보기(메인과 같은 구성의 사본). 로그인·교육·시험·문항·DB 연결은 메인과 같고, 3D 모델·기사 작업복(회색 투톤 점퍼·검정 바지·안전화, 로고 없음, `worker_workwear.py`)·기사 동작을 여기서 먼저 고친다. 2026-11-30에 미리보기 3(커밋된 판)을 메인에 반영했다. 예전 미리보기 1·2(`preview/`, `preview2/`)는 2026-11-30에 지웠다(git 기록에 남아 있음) |
 | `preview/` | 미리보기1: 검증 중 찾은 어색한 기사 동작을 고친 판(`index.html` 하나, 모델·로그인·문항은 `preview3/` 것을 불러씀). 확인 뒤 미리보기3에 반영 |
 | `preview4/` | 2026-11-30 교체 전의 옛 메인 보관본(비교·되돌리기용, 하늘 `sky_2k.jpg` 포함). 새 작업은 하지 않는다 |
 
 회원 정보와 기록은 Supabase(서울 리전) 데이터베이스에 저장됩니다. 테이블은 외부에서 직접 읽을 수 없고, 모든 동작은 세션과 권한을 검사하는 함수로만 처리합니다. 페이지에 들어 있는 키는 공개용(publishable) 키입니다.
 
-테이블: `drivers`(회원), `sessions`(로그인), `attempts`(교육·시험 기록 — `attempt_id`: 교육·시험 1회마다 페이지가 만드는 번호. 응답이 끊겨 '다시 저장'을 눌러도 같은 번호는 한 번만 저장된다. `record_attempt`의 다섯째 인자 `p_attempt_id`는 생략 가능, 2026-12-01 추가), `settings`(사이트 설정 — 현재 `auto_approve` 하나). `settings`는 `admin_settings`·`admin_set_auto_approve`(관리자 전용) 함수로만 읽고 바꾸며, `signup`은 `auto_approve`가 켜져 있으면 바로 승인 상태로 가입시킵니다. 관리자 기사 목록(`admin_drivers`)은 첫 합격일(`passed_at`)과 최근 합격일(`last_passed_at`)을 함께 돌려주고, 합격자 명단은 최근 합격순으로, 합격일 칸에 최근 합격일과 지난 일수(예: `2026. 11. 27. / 1일`)를 보여 줍니다.
+테이블: `drivers`(회원 — 차량번호가 곧 아이디, 고유. 가입·로그인 모두 `norm_plate`로 숫자·영문·한글만 남겨 비교하므로 '12가-3456'·'12가 3456'·'12가3456'은 같은 번호로 보고 중복 가입을 막는다, 2026-12-01 기호 무시 추가), `sessions`(로그인), `attempts`(교육·시험 기록 — `attempt_id`: 교육·시험 1회마다 페이지가 만드는 번호. 응답이 끊겨 '다시 저장'을 눌러도 같은 번호는 한 번만 저장된다. `record_attempt`의 다섯째 인자 `p_attempt_id`는 생략 가능, 2026-12-01 추가. 번호를 보내고 저장 실패 시 '다시 저장' 버튼을 띄우는 것은 지금 `preview3/`뿐이고, 메인은 미리보기3을 반영할 때 함께 바뀐다), `settings`(사이트 설정 — 현재 `auto_approve` 하나). `settings`는 `admin_settings`·`admin_set_auto_approve`(관리자 전용) 함수로만 읽고 바꾸며, `signup`은 `auto_approve`가 켜져 있으면 바로 승인 상태로 가입시킵니다. 관리자 기사 목록(`admin_drivers`)은 첫 합격일(`passed_at`)과 최근 합격일(`last_passed_at`)을 함께 돌려주고, 합격자 명단은 최근 합격순으로, 합격일 칸에 최근 합격일과 지난 일수(예: `2026. 11. 27. / 1일`)를 보여 줍니다.
 
 ## 운영 전 확인할 것
 

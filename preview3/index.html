@@ -1170,6 +1170,7 @@ new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath("https://cdn.js
   };
   const X_AXIS = new THREE.Vector3(1, 0, 0), Z_AXIS = new THREE.Vector3(0, 0, 1);
   const idleLife = () => {
+    if (!YB.byName) return; /* copyClip did not reset the spine this frame (no driver.glb yet): adding would pile up */
     const t = performance.now() / 1000, standW = YB.w?.[YB.idle] ?? 0;
     const breath = Math.sin(t * Math.PI / 2);
     for (const [n, a] of [["Spine1", 0.006], ["Spine2", 0.009]]) if (bones.has(n)) turnIn(bones.get(n), X_AXIS, -a * breath);
@@ -1803,7 +1804,7 @@ ui.fault.addEventListener("change", () => {
 
 // ---------- action queue (the driver acts these out) ----------
 const queue = [];
-let act = null, gait = 0, manualMoving = false, lastStarted = null;
+let act = null, gait = 0, manualMoving = false, lastWasWalk = false;
 const busy = () => !!act || queue.length > 0;
 const face = (target, yaw) => ({ face: target, yaw });
 const walk = (to, speed = 1.5, keep = false) => ({ walk: to, speed, keep }); // about a normal walking pace
@@ -1815,7 +1816,7 @@ function stepAction(dt) {
   if (!act) {
     if (!queue.length) return;
     act = queue.shift(); act.t = 0;
-    if (!act.dyn && !act.now) { act.after = lastStarted; lastStarted = act; } /* what came before: a walk that follows a walk does not start from standing */
+    if (!act.dyn && !act.now) { act.fromWalk = lastWasWalk; lastWasWalk = !!act.walk; } /* a walk that follows a walk does not start from standing */
     if (act.dyn) { queue.unshift(...act.dyn()); act = null; if (!busy()) { state.running = -1; render(); } return; }
     if (act.now) { act.now(); act = null; if (!busy()) state.running = -1; render(); return; }
     if (act.face) { act.from = driver.rotation.y; let d = (act.yaw ?? angleTo(act.face)) - act.from; d = Math.atan2(Math.sin(d), Math.cos(d)); act.to = act.from + d; look.target = act.face.clone(); }
@@ -1833,7 +1834,7 @@ function stepAction(dt) {
        (a constant speed started and stopped dead); legs of one walk run on without a stop in between */
     let ease = 1;
     if (Math.abs(d.y) < 0.05 && !act.keep) {
-      if (!act.after?.walk) ease = Math.min(ease, 0.35 + 0.65 * THREE.MathUtils.smoothstep(act.t, 0, 0.45));
+      if (!act.fromWalk) ease = Math.min(ease, 0.35 + 0.65 * THREE.MathUtils.smoothstep(act.t, 0, 0.45));
       if (!queue.find((q) => !q.now)?.walk) ease = Math.min(ease, 0.35 + 0.65 * THREE.MathUtils.smoothstep(dist, 0, 0.7));
     }
     act.eff = act.speed * ease;
@@ -2399,7 +2400,7 @@ function setAuto(on) { autoplay = on; autoLast = -1; if (on) autoHold = false;
    the step off it are past the deck edge) */
 const onLadderNow = () => !(driver.position.y < 0.3 /* ground, incl. the 16 cm island curb */ || (driver.position.y > TOPY - 0.05 && onDeck(driver.position)));
 function abortActions() {
-  queue.length = 0; act = null; state.running = -1; state.reach = state.reachL = false; look.target = null; pendingStop = false;
+  queue.length = 0; act = null; lastWasWalk = false; state.running = -1; state.reach = state.reachL = false; look.target = null; pendingStop = false;
   /* a part in the hand goes back where it was picked up: taken out of its working end (chock off the wheel, plug out of
      the socket), it is put back in, as if the step had not started */
   for (const t of Object.values(T)) if (t.held) { t.held = false; if (t.undo) t.undo(); else t.k = t.on ? 1 : 0; t.undo = null; }
@@ -2612,7 +2613,7 @@ labelsEl.addEventListener("wheel", onWheel, { passive: false }); // over an equi
 
 // ---------- reset / mode ----------
 function resetScene(m) {
-  queue.length = 0; act = null; autoHold = false; pendingStop = false; hoseHold.restore = null; setAuto(false);
+  queue.length = 0; act = null; lastWasWalk = false; autoHold = false; pendingStop = false; hoseHold.restore = null; setAuto(false);
   if (typeof clearFx === "function") { clearFx(); scen.on = false; scen.cap = ""; bannerEl.hidden = true; $("fireA").setAttribute("aria-pressed", "false"); $("fireB").setAttribute("aria-pressed", "false"); }
   mode = m;
   document.querySelector(`input[name="mode"][value="${m}"]`).checked = true;
@@ -3662,8 +3663,8 @@ function dragSplit(el, onMove) {
   el.addEventListener("pointerdown", (e) => {
     e.preventDefault(); el.setPointerCapture(e.pointerId); el.classList.add("on");
     const mv = (ev) => { onMove(ev); applyLayout(); };
-    const up = () => { el.removeEventListener("pointermove", mv); el.removeEventListener("pointerup", up); el.classList.remove("on"); try { localStorage.setItem("sim-layout", JSON.stringify(lay)); } catch {} };
-    el.addEventListener("pointermove", mv); el.addEventListener("pointerup", up); el.addEventListener("pointercancel", up, { once: true });
+    const up = () => { el.removeEventListener("pointermove", mv); el.removeEventListener("pointerup", up); el.removeEventListener("pointercancel", up); el.classList.remove("on"); try { localStorage.setItem("sim-layout", JSON.stringify(lay)); } catch {} };
+    el.addEventListener("pointermove", mv); el.addEventListener("pointerup", up); el.addEventListener("pointercancel", up);
   });
 }
 dragSplit($("vsplit"), (ev) => { lay.pw = innerWidth - ev.clientX - 14; });

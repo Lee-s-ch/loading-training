@@ -2384,9 +2384,15 @@ def copy_main_legs(rig, pieces):
     (blender/out/ref_main/worker_main.glb = 33b8502:preview3/tex/worker.glb) has normal thighs, so its leg weights
     are copied as they are: trousers and body below the waist, both leg loops, the harness below the waist."""
     path = HERE/"out"/"ref_main"/"worker_main.glb"
-    if not path.exists():
-        print("LEG COPY skipped: reference", path, "missing", flush=True)
-        return
+    if not path.exists():  # blender/out is not in git: take the reference from the repository history
+        import subprocess
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = subprocess.run(["git", "show", "33b8502:preview3/tex/worker.glb"], cwd=HERE.parent, capture_output=True).stdout
+        if not data:
+            raise RuntimeError("LEG COPY: reference model missing (git show 33b8502:preview3/tex/worker.glb failed); "
+                               "without it the thighs cave in again")
+        path.write_bytes(data)
+        print("LEG COPY reference taken from git 33b8502", flush=True)
     before = set(bpy.data.objects)
     bpy.ops.import_scene.gltf(filepath=str(path))
     imported = [o for o in bpy.data.objects if o not in before]
@@ -2407,9 +2413,8 @@ def copy_main_legs(rig, pieces):
     for name, _ in targets:
         obj = next((o for o in pieces if o.name == name), None)
         src = ref.get(name)
-        if obj is None or src is None:
-            print("LEG COPY", name, "missing", "ours" if obj is None else "reference", flush=True)
-            continue
+        if obj is None or src is None:  # a skipped part would mix leg weights of two generations
+            raise RuntimeError(f"LEG COPY {name} missing in {'our build' if obj is None else 'the reference'}")
         smesh = src.data
         smesh.calc_loop_triangles()
         sw = src.matrix_world
