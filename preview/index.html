@@ -3357,13 +3357,14 @@ const fadeRay = new THREE.Raycaster(), faded = new Map(); let fadeTick = 0, fade
 const fadeCopy = new WeakMap(), fadeLast = { cam: V(1e9, 0, 0), drv: V(1e9, 0, 0), view: "" };
 function updateFade() {
   if (++fadeTick % 10) return;
-  if (fadeList && camera.position.distanceToSquared(fadeLast.cam) < 1e-4 && driver.position.distanceToSquared(fadeLast.drv) < 1e-4 && fadeLast.view === currentView) return;
-  fadeLast.cam.copy(camera.position); fadeLast.drv.copy(driver.position); fadeLast.view = currentView;
+  if (fadeList && camera.position.distanceToSquared(fadeLast.cam) < 1e-4 && driver.position.distanceToSquared(fadeLast.drv) < 1e-4 && fadeLast.view === currentView + drive.on) return;
+  fadeLast.cam.copy(camera.position); fadeLast.drv.copy(driver.position); fadeLast.view = currentView + drive.on;
   const aboveRoof = camera.position.y > 7.15 || currentView === "all";
   if (roofSkin) roofSkin.visible = !aboveRoof;
   else for (const panel of fallbackCutaway) panel.visible = !aboveRoof;
   const keep = new Set();
-  if (currentView !== "fp") {
+  /* not while driving: the driver sits in the cab, so the tank between the chase camera and him turned see-through */
+  if (currentView !== "fp" && !drive.on) {
     const tgt = driver.position.clone().add(V(0, 1.1, 0)), dir = tgt.clone().sub(camera.position), dist = dir.length();
     fadeRay.set(camera.position, dir.normalize()); fadeRay.far = Math.max(0, dist - 0.35);
     if (!fadeList) { fadeList = []; scene.traverse((o) => { let q = o; while (q && q !== driver) q = q.parent; if (o.isMesh && o.material.visible !== false && o !== ground && !q) fadeList.push(o); }); }
@@ -3730,7 +3731,7 @@ function frame(nowMs) {
   if (qStep !== shownQ) { shownQ = qStep; screensDirty = true; }
   if (screensDirty) { screensDirty = false; drawScreens(); }
   const held = autoCam(); // the driver acts on his own: third person behind him, zoom only
-  if (held && currentView !== "follow") goView("follow");
+  if (held && currentView !== "follow" && currentView !== "fp") goView("follow"); /* first person stays first person while he works */
   controls.enabled = !LOWEND && currentView !== "fp" && currentView !== "follow" && !held; // "follow" is ours: orbit around the driver, no pan (Shift+drag used to pan away)
   if (currentView === "fp") { if (drive.on) cabCam(); else fpCam(dt); }
   else {
