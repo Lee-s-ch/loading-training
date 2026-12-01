@@ -1157,8 +1157,27 @@ new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath("https://cdn.js
   const head = bones.get("Head");
   const target = new THREE.Quaternion(), parent = new THREE.Quaternion(), rigQ = new THREE.Quaternion(), swing = new THREE.Quaternion();
   const pa = new THREE.Vector3(), pb = new THREE.Vector3(), fwd = new THREE.Vector3(0, 0, 1), dq = new THREE.Quaternion();
-  const BODY = ["Hips", "Spine", "Spine1", "Spine2", "Neck", "LeftShoulder", "RightShoulder"].filter((n) => bones.has(n));
+  const FINGER_RE = /^(Left|Right)Hand(Thumb|Index|Middle|Ring|Pinky)[123]$/;
+  const BODY = ["Hips", "Spine", "Spine1", "Spine2", "Neck", "LeftShoulder", "RightShoulder", ...[...bones.keys()].filter((n) => FINGER_RE.test(n))];
   const wRest = new Map(BODY.map((n) => [n, bones.get(n).quaternion.clone()]));
+  /* Small life on top of the clips: breathing (a 4 s cycle: the chest lifts a little), and while standing the weight
+     moves slowly from one leg to the other (9 s): the pelvis tilts ~1 degree and the spine leans back the other way so
+     the head stays level. The legs are aimed at the clip's knees and ankles afterwards, so the feet stay put. */
+  const turnIn = (bone, axis, angle) => { // turn a bone about a rig-space axis, keeping its children's rig-space motion relative
+    bone.parent.getWorldQuaternion(parent).premultiply(rigQ);
+    target.copy(parent).multiply(bone.quaternion).premultiply(swing.setFromAxisAngle(axis, angle));
+    bone.quaternion.copy(parent.invert().multiply(target));
+  };
+  const X_AXIS = new THREE.Vector3(1, 0, 0), Z_AXIS = new THREE.Vector3(0, 0, 1);
+  const idleLife = () => {
+    const t = performance.now() / 1000, standW = YB.w?.[YB.idle] ?? 0;
+    const breath = Math.sin(t * Math.PI / 2);
+    for (const [n, a] of [["Spine1", 0.006], ["Spine2", 0.009]]) if (bones.has(n)) turnIn(bones.get(n), X_AXIS, -a * breath);
+    if (standW > 0 && bones.has("Hips") && bones.has("Spine")) {
+      const shift = Math.sin(t * Math.PI * 2 / 9) * standW * 0.018;
+      turnIn(bones.get("Hips"), Z_AXIS, shift); turnIn(bones.get("Spine"), Z_AXIS, -shift * 0.8);
+    }
+  };
   const copyClip = () => {
     if (!YB.byName) return;
     for (const n of BODY) {
@@ -1201,6 +1220,7 @@ new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath("https://cdn.js
     // Work in rig space; parent-first order lets each child see its parent's newly posed orientation.
     rig.getWorldQuaternion(rigQ).invert();
     copyClip();
+    idleLife();
     for (const m of mapped) {
       if (m.aim) {
         m.joint.getWorldPosition(pa); m.aim.getWorldPosition(pb);
@@ -1323,7 +1343,10 @@ new GLTFLoader().load("tex/driver.glb", (g) => {
   YB.acts[YB.idle].play(); YB.cur = YB.idle; YB.w = { [YB.idle]: 1 }; YB.mixer.update(0);
   // Shoulders are measured from the standing pose, not the T-pose: the clip's own lopsided idle shrug stays out and the
   // worker's symmetric shoulders move only by what a clip adds (raising, reaching).
-  YB.neutralQ = new Map(["LeftShoulder", "RightShoulder"].map((n) => [n, byName.get(n)?.quaternion.clone()]));
+  /* fingers too: the worker's hands keep their relaxed rest shape standing and curl / open only by what a clip adds
+     (open before a grip, wrapped while holding) */
+  const FINGERS = [...byName.keys()].filter((n) => /^(Left|Right)Hand(Thumb|Index|Middle|Ring|Pinky)[123]$/.test(n));
+  YB.neutralQ = new Map(["LeftShoulder", "RightShoulder", ...FINGERS].map((n) => [n, byName.get(n)?.quaternion.clone()]));
   YB.rest =YB.bones.hips.getWorldPosition(V(0, 0, 0)).y - driver.position.y;
 }, undefined, () => {});
 const DOWN = V(0, -1, 0), UP = V(0, 1, 0), _twistQ = new THREE.Quaternion();
@@ -1427,7 +1450,7 @@ function ybPose(dt, walking, onLadder, ladder, holdingLever) {
     const time = act.reverse ? Math.max(0, dur - act.t) : Math.min(dur, act.t);
     work.paused = false;
     work.time = time - ts * dt;
-  } else if (walking) ybPlay("walk_sym", { ts: (act?.walk ? act.speed : 1.8) / 1.45 * (act?.keep ? -1 : 1) }); /* stepping back (keep = no turning): play the walk backwards, not a moonwalk */
+  } else if (walking) ybPlay("walk_sym", { ts: (act?.walk ? act.eff ?? act.speed : 1.8) / 1.45 * (act?.keep ? -1 : 1) }); /* the stride slows with him */ /* stepping back (keep = no turning): play the walk backwards, not a moonwalk */
   else if (leverClip) ybPlay("lever_pull");
   else ybPlay(YB.idle);
   ybWeights(dt);
@@ -1780,7 +1803,7 @@ ui.fault.addEventListener("change", () => {
 
 // ---------- action queue (the driver acts these out) ----------
 const queue = [];
-let act = null, gait = 0, manualMoving = false;
+let act = null, gait = 0, manualMoving = false, lastStarted = null;
 const busy = () => !!act || queue.length > 0;
 const face = (target, yaw) => ({ face: target, yaw });
 const walk = (to, speed = 1.5, keep = false) => ({ walk: to, speed, keep }); // about a normal walking pace
@@ -1792,6 +1815,7 @@ function stepAction(dt) {
   if (!act) {
     if (!queue.length) return;
     act = queue.shift(); act.t = 0;
+    if (!act.dyn && !act.now) { act.after = lastStarted; lastStarted = act; } /* what came before: a walk that follows a walk does not start from standing */
     if (act.dyn) { queue.unshift(...act.dyn()); act = null; if (!busy()) { state.running = -1; render(); } return; }
     if (act.now) { act.now(); act = null; if (!busy()) state.running = -1; render(); return; }
     if (act.face) { act.from = driver.rotation.y; let d = (act.yaw ?? angleTo(act.face)) - act.from; d = Math.atan2(Math.sin(d), Math.cos(d)); act.to = act.from + d; look.target = act.face.clone(); }
@@ -1804,7 +1828,16 @@ function stepAction(dt) {
   const speedUp = 1; // the driver's movements are the lesson: they play at normal speed even with "reduce motion" (only camera sway and cuts change)
   act.t += dt * speedUp;
   if (act.walk) {
-    const d = act.walk.clone().sub(driver.position), dist = d.length(), step = act.speed * dt * speedUp;
+    const d = act.walk.clone().sub(driver.position), dist = d.length();
+    /* on level ground he gets going over ~0.4 s from standing and slows over the last ~0.7 m before he stops
+       (a constant speed started and stopped dead); legs of one walk run on without a stop in between */
+    let ease = 1;
+    if (Math.abs(d.y) < 0.05 && !act.keep) {
+      if (!act.after?.walk) ease = Math.min(ease, 0.35 + 0.65 * THREE.MathUtils.smoothstep(act.t, 0, 0.45));
+      if (!queue.find((q) => !q.now)?.walk) ease = Math.min(ease, 0.35 + 0.65 * THREE.MathUtils.smoothstep(dist, 0, 0.7));
+    }
+    act.eff = act.speed * ease;
+    const step = act.eff * dt * speedUp;
     if (!act.keep && Math.hypot(d.x, d.z) > 0.02) { let r = Math.atan2(d.x, d.z) - driver.rotation.y; r = Math.atan2(Math.sin(r), Math.cos(r)); const turn = r * Math.min(1, dt * speedUp * 9), cap = 5 * dt * speedUp; /* at most ~290 deg/s: a big turn at the start of a walk snapped the whole body round 13 deg in one frame */ driver.rotation.y += THREE.MathUtils.clamp(turn, -cap, cap); }
     if (dist <= step) { driver.position.copy(act.walk); act = null; }
     else driver.position.addScaledVector(d.normalize(), step);
@@ -2080,8 +2113,11 @@ function poseDriver(dt) {
   rig.rotation.z += ((walking ? 0 : 0.022 * hand) - rig.rotation.z) * Math.min(1, dt * 3);   // relaxed stance
   rig.rotation.y += ((walking && !climbing ? sw * 0.08 * hand : 0) - rig.rotation.y) * k;   // shoulders counter-rotate the stride
   let hy = 0, hx = walking ? 0.08 : 0;
-  if (look.target && !walking) {
-    const hp = driver.position.clone().add(V(0, 1.6, 0)), d = look.target.clone().sub(hp);
+  /* eyes first: coming up to a job, the head turns to it before the body does (it used to wait for the turn) */
+  let gaze = walking ? null : look.target;
+  if (walking && !climbing && act?.walk && act.walk.distanceTo(driver.position) < 1.4) gaze = queue.find((q) => !q.now && !q.dyn)?.face ?? null;
+  if (gaze) {
+    const hp = driver.position.clone().add(V(0, 1.6, 0)), d = gaze.clone().sub(hp);
     let a = Math.atan2(d.x, d.z) - driver.rotation.y; a = Math.atan2(Math.sin(a), Math.cos(a));
     hy = Math.max(-0.7, Math.min(0.7, a)); hx = Math.max(-0.5, Math.min(0.6, -Math.atan2(d.y, Math.max(0.3, Math.hypot(d.x, d.z)))));
   }
