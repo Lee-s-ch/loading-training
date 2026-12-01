@@ -12,6 +12,9 @@ const ERR = {
   not_approved: "관리자 승인 뒤에 이용할 수 있습니다.", forbidden: "관리자만 할 수 있습니다.", self: "자기 계정은 바꿀 수 없습니다.",
   network: "인터넷 연결을 확인하고 다시 누르세요.",
 };
+/* one id per finished training/exam (a retry after a lost answer is stored once). crypto.randomUUID only exists on https
+   and localhost: a phone on the site's plain-http LAN address threw before the save ran, so fall back to getRandomValues */
+const newAttemptId = () => crypto.randomUUID?.() ?? "10000000-1000-4000-8000-100000000000".replace(/[018]/g, (c) => (c ^ (crypto.getRandomValues(new Uint8Array(1))[0] & (15 >> (c / 4)))).toString(16));
 async function rpc(fn, args = {}) {
   let r;
   try { r = await fetch(API + fn, { method: "POST", headers: { apikey: KEY, "Content-Type": "application/json" }, body: JSON.stringify(args) }); }
@@ -193,13 +196,18 @@ async function showHome() {
   $a("#goRec").onclick = showMyRecords;
   $a("#goFree").onclick = openFree;
   $a("#out").onclick = logout;
+  const sheet = s.firstElementChild; // .sheet is new for every screen: tells a late answer that this screen was left
   try {
     const list = await rpc("my_attempts", { p_token: token });
     const ex = list.filter((a) => a.kind === "exam"), passed = ex.find((a) => a.passed);
-    const st = s.querySelector("#passState");
+    if (!sheet.isConnected) return; // a late answer for a screen already left
+    const st = sheet.querySelector("#passState");
     st.className = "state " + (passed ? "pass" : ex.length ? "fail" : "");
     st.textContent = passed ? `합격 (${passed.score}점 · ${day(passed.at)})` : ex.length ? `아직 합격 전 · 최고 ${Math.max(...ex.map((a) => a.score))}점` : `교육 ${list.length}회 · 시험 기록 없음`;
-  } catch (e) { if (e.message === "session_expired" || e.message === "not_approved") return logout(); }
+  } catch (e) {
+    if (e.message === "session_expired" || e.message === "not_approved") return logout();
+    if (sheet.isConnected) sheet.querySelector("#passState").textContent = `기록을 불러오지 못했습니다. ${errText(e)}`;
+  }
 }
 function recordRows(list) {
   if (!list.length) return `<p class="lead">아직 기록이 없습니다.</p>`;
@@ -209,9 +217,10 @@ function recordRows(list) {
     <td>${esc((Array.isArray(a.mistakes) ? a.mistakes : []).join(", ")) || "-"}</td></tr>`).join("")}</tbody></table></div>`;
 }
 async function showMyRecords() {
-  screen(`${hero("내 기록", "교육·시험 이력")}<div id="rec">불러오는 중…</div><button class="big ghost" id="home" type="button">처음 화면으로</button>`);
+  const sheet = screen(`${hero("내 기록", "교육·시험 이력")}<div id="rec">불러오는 중…</div><button class="big ghost" id="home" type="button">처음 화면으로</button>`).firstElementChild; // .sheet is new for every screen
   $a("#home").onclick = showHome;
-  try { $a("#rec").innerHTML = recordRows(await rpc("my_attempts", { p_token: token })); } catch (e) { $a("#rec").textContent = errText(e); }
+  let html; try { html = recordRows(await rpc("my_attempts", { p_token: token })); } catch (e) { html = esc(errText(e)); }
+  if (sheet.isConnected) sheet.querySelector("#rec").innerHTML = html; // the driver may already have left this screen (or reopened it)
 }
 
 // ---------- training and exam in the simulator ----------
@@ -310,12 +319,23 @@ async function runSession(kind) {
   }
   const quit = session.quit; session = null; SIM.setAuto(false);
   if (quit) {
-    if (kind === "exam") { try { await rpc("record_attempt", { p_token: token, p_kind: "exam", p_score: 0, p_mistakes: [...mistakes, `중단 (${doneSteps}/${steps.length}단계)`] }); } catch {} }
-    leaveSim(); poke(); return showHome();
+    leaveSim(); poke();
+    if (kind !== "exam") return showHome();
+    const stop = { p_token: token, p_kind: "exam", p_score: 0, p_mistakes: [...mistakes, `중단 (${doneSteps}/${steps.length}단계)`], p_attempt_id: newAttemptId() };
+    try { await rpc("record_attempt", stop); return showHome(); }
+    catch (e) { // the driver was told "0 points will be recorded": a failed save must not vanish silently
+      screen(`${hero("시험 중단", "")}<p class="msg">${esc(errText(e))} 중단 기록(0점)이 저장되었는지 확인하지 못했습니다.</p>
+        <button class="big ghost" id="retry" type="button">다시 저장</button><button class="big primary" id="home" type="button">처음 화면으로</button>`);
+      $a("#home").onclick = showHome;
+      const retry = $a("#retry");
+      retry.onclick = async () => { busyBtn(retry, true); try { await rpc("record_attempt", stop); if (retry.isConnected) showHome(); } catch (e2) { if (!retry.isConnected) return; busyBtn(retry, false); msg(`${errText(e2)} 중단 기록이 저장되지 않았습니다.`); } };
+      return;
+    }
   }
   const score = Math.round((100 * firstTry) / total);
-  let saved = null, err = "";
-  try { saved = await rpc("record_attempt", { p_token: token, p_kind: kind, p_score: kind === "exam" ? score : null, p_mistakes: mistakes }); }
+  const rec = { p_token: token, p_kind: kind, p_score: kind === "exam" ? score : null, p_mistakes: mistakes, p_attempt_id: newAttemptId() }; // one id per attempt: a retry after a lost answer is stored once
+  let err = "";
+  try { await rpc("record_attempt", rec); }
   catch (e) { err = errText(e); }
   leaveSim(); poke();
   const passed = kind === "exam" && score >= PASS;
@@ -324,15 +344,20 @@ async function runSession(kind) {
     <div class="result ${passed ? "pass" : "fail"}"><span class="ring" style="--p:${score}"><span class="score">${score}<small>점</small></span></span><div><b>${passed ? "합격" : "불합격"}</b><small>합격 기준 ${PASS}점</small></div></div>
     <p class="lead">${passed ? (err ? "합격 점수입니다. 다만 기록이 저장되지 않아 합격으로 인정되지 않을 수 있습니다. 출하장 사무실(관리자)에 알려 주세요." : "수고하셨습니다. 합격 기록이 저장되었습니다.") : `${PASS}점 이상이면 합격입니다. 교육을 한 번 더 받고 다시 도전하세요.`}</p>
     ${mistakes.length ? `<p>틀린 단계: ${esc(mistakes.join(", "))}</p>` : "<p>모든 단계를 한 번에 맞혔습니다.</p>"}
-    ${err ? `<p class="msg">${esc(err)} 결과가 저장되지 않았습니다.</p>` : ""}
+    ${err ? `<p class="msg">${esc(err)} 결과가 저장되지 않았습니다.</p><button class="big ghost" id="retry" type="button">다시 저장</button>` : ""}
     <button class="big primary" id="home" type="button">처음 화면으로</button>` : `
     ${hero("교육 완료", "수고하셨습니다")}
     <p class="lead">${esc(modeName(me.fuel))} 순서를 끝까지 마쳤습니다. 준비되면 시험을 보세요.</p>
-    ${err ? `<p class="msg">${esc(err)} 기록이 저장되지 않았습니다.</p>` : ""}
+    ${err ? `<p class="msg">${esc(err)} 기록이 저장되지 않았습니다.</p><button class="big ghost" id="retry" type="button">다시 저장</button>` : ""}
     <button class="big primary" id="home" type="button">처음 화면으로</button>`);
   say(kind === "exam" ? `${score}점, ${passed ? "합격입니다" : "불합격입니다"}.` : "교육을 마쳤습니다.");
   $a("#home").onclick = showHome;
-  if (saved == null && !err) return;
+  const retry = $a("#retry"); // a network blip at the end must not cost a passed exam: save the same record again
+  if (retry) retry.onclick = async () => {
+    busyBtn(retry, true);
+    try { await rpc("record_attempt", rec); if (!retry.isConnected) return; /* already on another screen */ retry.remove(); if (passed) $a(".lead").textContent = "수고하셨습니다. 합격 기록이 저장되었습니다."; msg("기록을 저장했습니다.", true); }
+    catch (e) { if (!retry.isConnected) return; busyBtn(retry, false); msg(`${errText(e)} 결과가 저장되지 않았습니다.`); }
+  };
 }
 
 // ---------- admin ----------
@@ -352,7 +377,7 @@ async function renderStats(body) { // which steps drivers get wrong most often i
   }
   body.innerHTML = `<p class="note">시험에서 처음 고른 답이 틀린 횟수입니다. 많이 틀리는 단계를 교육 때 더 설명하세요.</p>${out.join("")}`;
 }
-let drivers = [], tab = "pending";
+let drivers = [], tab = "pending", viewSeq = 0; /* bumped whenever the admin view changes: a late answer for an old view is dropped */
 const lib = (src, glob) => new Promise((res, rej) => { if (window[glob]) return res(window[glob]); const s = document.createElement("script"); s.src = src; s.onload = () => res(window[glob]); s.onerror = rej; document.head.append(s); });
 const QR_LIB = "https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js", XLSX_LIB = "https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js", PDF_LIB = "https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js";
 const siteUrl = () => location.origin + location.pathname;
@@ -396,11 +421,12 @@ async function openFree() {
 let adminTimer = 0;
 async function loadDrivers() {
   clearInterval(adminTimer);
-  adminTimer = setInterval(() => { if (!app.hidden && app.classList.contains("wide") && tab !== "history" && tab !== "stats" && !document.querySelector("#tabBody form")) loadDrivers(); }, 15000);
+  adminTimer = setInterval(() => { if (!app.hidden && app.classList.contains("wide") && tab !== "history" && tab !== "stats" && !document.querySelector("#tabBody form, #tabBody [data-sure='1']")) loadDrivers(); }, 15000);
   try { drivers = (await rpc("admin_drivers", { p_token: token })).filter((d) => d.role !== "admin"); renderTab(); }
   catch (e) { if (e.message === "session_expired") return logout(); msg(errText(e)); }
 }
 function renderTab() {
+  viewSeq++;
   app.querySelectorAll("[data-tab]").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.tab === tab)));
   const pend = drivers.filter((d) => d.status === "pending");
   app.querySelector('[data-tab="pending"]').textContent = `승인 대기 ${pend.length}`;
@@ -441,7 +467,8 @@ async function act(kind, id, btn) {
   try {
     if (kind === "approve" || kind === "reject") { await rpc("admin_set_status", { p_token: token, p_driver: id, p_status: kind === "approve" ? "approved" : "rejected" }); msg(`${d.plate} ${kind === "approve" ? "승인" : "반려"}했습니다.`, true); return loadDrivers(); }
     if (kind === "history") {
-      const list = await rpc("admin_attempts", { p_token: token, p_driver: id });
+      const seq = ++viewSeq, list = await rpc("admin_attempts", { p_token: token, p_driver: id });
+      if (seq !== viewSeq) return; /* the admin moved on (another tab or driver) while this loaded */
       $a("#tabBody").innerHTML = `<div class="bar"><b>${esc(d.plate)} · ${esc(d.name)} (${esc(d.company)})</b><span class="grow"></span><button class="btn" id="backList" type="button">목록으로</button></div>${recordRows(list)}`;
       tab = "history"; $a("#backList").onclick = () => { tab = "all"; renderTab(); }; return;
     }
