@@ -1152,6 +1152,7 @@ def build_worker():
         tris = [t.vertices[:] for t in mesh.loop_triangles if panels[t.polygon_index].value in allowed]
         tree = BVHTree.FromPolygons([v.co for v in mesh.vertices], tris, all_triangles=True)
         skin_from_suit(obj, rig, jacket, tree, tris, exact=True)
+    copy_main_legs(rig, pieces)
     round4_checks("after", rig, body, anatomy, jacket, equipment[0], clips)
     bpy.data.objects.remove(anatomy,do_unlink=True)
     for pose in ("rest","walk","crouch"):
@@ -2200,6 +2201,90 @@ def bake_pose(rig,pieces):
     for obj in pieces:
         bind(obj, rig)
     bpy.context.view_layer.update()
+
+
+
+def copy_main_legs(rig, pieces):
+    """Legs as on the main site: from commit 5fe2b55 on, lower_skin/hip_fold left the trouser thighs only 40-62 %
+    on UpLeg and the thigh caved in when the hip bent far (crouch, high ladder step). The main model
+    (blender/out/ref_main/worker_main.glb = 33b8502:preview3/tex/worker.glb) has normal thighs, so its leg weights
+    are copied as they are: trousers and body below the waist, both leg loops, the harness below the waist."""
+    path = HERE/"out"/"ref_main"/"worker_main.glb"
+    if not path.exists():
+        print("LEG COPY skipped: reference", path, "missing", flush=True)
+        return
+    before = set(bpy.data.objects)
+    bpy.ops.import_scene.gltf(filepath=str(path))
+    imported = [o for o in bpy.data.objects if o not in before]
+    ref = {o.name.split(".")[0]: o for o in imported if o.type == "MESH"}
+    ref_rig = next((o for o in imported if o.type == "ARMATURE"), None)
+    # align the reference rest pose to ours by the hip joints (the upright rest changed after 33b8502)
+    def joints(arm):
+        return [arm.matrix_world @ arm.data.bones[PREFIX+n].head_local for n in ("LeftUpLeg", "RightUpLeg", "LeftLeg", "RightLeg")]
+    shift = Vector((0, 0, 0))
+    if ref_rig is not None and all(PREFIX+n in ref_rig.data.bones for n in ("LeftUpLeg", "RightUpLeg", "LeftLeg", "RightLeg")):
+        ours, theirs = joints(rig), joints(ref_rig)
+        shift = sum((a - b for a, b in zip(ours[:2], theirs[:2])), Vector((0, 0, 0))) / 2
+        residual = max((a - (b + shift)).length for a, b in zip(ours, theirs))
+        print(f"LEG COPY alignment shift mm {tuple(round(1000*c, 2) for c in shift)} residual mm {1000*residual:.2f}", flush=True)
+    def waist(z):  # 1 = copy fully (below 0.90 m), 0 = keep (above 0.95 m)
+        return float(np.interp(z, (.90, .95), (1., 0.)))
+    targets = (("worker_uniform", None), ("worker_body", None), ("gear_legloop_L", None), ("gear_legloop_R", None), ("gear_harness", None))
+    for name, _ in targets:
+        obj = next((o for o in pieces if o.name == name), None)
+        src = ref.get(name)
+        if obj is None or src is None:
+            print("LEG COPY", name, "missing", "ours" if obj is None else "reference", flush=True)
+            continue
+        smesh = src.data
+        smesh.calc_loop_triangles()
+        sw = src.matrix_world
+        spts = [sw @ v.co + shift for v in smesh.vertices]
+        tris = [tuple(t.vertices) for t in smesh.loop_triangles]
+        tree = BVHTree.FromPolygons(spts, tris, all_triangles=True)
+        sgroups = {g.index: g.name for g in src.vertex_groups}
+        loop = name.startswith("gear_legloop")
+        ow = obj.matrix_world
+        copied = kept = 0
+        dists = []
+        for v in obj.data.vertices:
+            p = ow @ v.co
+            k = 1. if loop else waist(p.z)
+            if k <= 0:
+                continue
+            hit, _, index, dist = tree.find_nearest(p)
+            if hit is None or dist > .030:
+                kept += 1
+                continue
+            dists.append(dist)
+            tri = [smesh.vertices[i] for i in tris[index]]
+            uvw = barycentric_transform(hit, *(spts[u.index] for u in tri), Vector((1,0,0)), Vector((0,1,0)), Vector((0,0,1)))
+            new = {}
+            for u, w in zip(tri, uvw):
+                for g in u.groups:
+                    gname = sgroups.get(g.group, "")
+                    if gname.startswith(PREFIX) and gname in rig.data.bones:
+                        new[gname] = new.get(gname, 0) + max(0, w) * g.weight
+            total = sum(new.values())
+            if total <= 1e-9:
+                kept += 1
+                continue
+            old = {obj.vertex_groups[g.group].name: g.weight for g in v.groups if obj.vertex_groups[g.group].name in rig.data.bones}
+            otot = sum(old.values()) or 1
+            mix = {n: k * new.get(n, 0) / total + (1 - k) * old.get(n, 0) / otot for n in set(new) | set(old)}
+            top = sorted(mix.items(), key=lambda item: -item[1])[:4]
+            ttot = sum(w for _, w in top)
+            for n in old:
+                obj.vertex_groups[n].remove([v.index])
+            for n, w in top:
+                if w > 0:
+                    group = obj.vertex_groups.get(n) or obj.vertex_groups.new(name=n)
+                    group.add([v.index], w / ttot, "REPLACE")
+            copied += 1
+        print(f"LEG COPY {name} vertices {copied} kept {kept} max distance mm {1000*max(dists, default=0):.2f} "
+              f"mean {1000*(sum(dists)/len(dists) if dists else 0):.2f}", flush=True)
+    for o in imported:
+        bpy.data.objects.remove(o, do_unlink=True)
 
 
 def export_worker(path, rig, pieces):
