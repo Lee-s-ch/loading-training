@@ -248,8 +248,8 @@ def surface(obj):
     return BVHTree.FromPolygons([v.co for v in mesh.vertices], triangles, all_triangles=True), triangles
 
 
-def skin_from_suit(obj, rig, suit, tree, triangles):
-    for v in obj.data.vertices:
+def skin_from_suit(obj, rig, suit, tree, triangles, *, exact=False, vertices=None):
+    for v in (obj.data.vertices if vertices is None else vertices):
         p, _, index, _ = tree.find_nearest(v.co)
         tri = [suit.data.vertices[i] for i in triangles[index]]
         uv = barycentric_transform(p, *(u.co for u in tri), Vector((1,0,0)), Vector((0,1,0)), Vector((0,0,1)))
@@ -258,17 +258,22 @@ def skin_from_suit(obj, rig, suit, tree, triangles):
             for g in u.groups:
                 name = suit.vertex_groups[g.group].name
                 if name.startswith(PREFIX):
-                    if obj.name.startswith("gear_legloop"):
+                    if not exact and obj.name.startswith("gear_legloop"):
                         side = "Left" if obj.name.endswith("L") else "Right"
                         if ("Leg" in name and side not in name) or "Arm" in name:
                             continue
-                    elif not obj.data.attributes.get("fit_depth") and any(part in name for part in ("Arm","Hand","Leg","Thumb","Index","Middle","Ring","Pinky")):
+                    elif not exact and not obj.data.attributes.get("fit_depth") and any(part in name for part in ("Arm","Hand","Leg","Thumb","Index","Middle","Ring","Pinky")):
                         continue
                     weights[name] = weights.get(name, 0) + max(0,w) * g.weight
         top = sorted(weights.items(), key=lambda item:-item[1])[:4]
         if not top or sum(w for _,w in top)<=1e-9:
             top = [(PREFIX+("Spine2" if v.co.z>1.25 else "Hips"),1)]
         total = sum(w for _,w in top)
+        if exact:
+            for g in list(v.groups):
+                group = obj.vertex_groups[g.group]
+                if group.name in rig.data.bones:
+                    group.remove([v.index])
         for name,w in top:
             if w>0:
                 group = obj.vertex_groups.get(name) or obj.vertex_groups.new(name=name)
@@ -1044,7 +1049,11 @@ def build_worker():
     mesh.vertices.foreach_set("co",points.astype("f").ravel())
     mesh.update()
     from worker_workwear import garment_seams, unwrap
+    from worker_workwear import shoulder_seam
+    height = mesh.attributes.new("yoke_height","FLOAT","POINT")
+    height.data.foreach_set("value",(points[:,2]-shoulder_seam(points[:,1])).astype("f"))
     seams = garment_seams(mesh)
+    relax_left_crown(mesh, seams[0], shoulder_tree)
     island_ids = unwrap(jacket)
     paint(jacket, report_shoulder_symmetry, seams, island_ids)
     from worker_workwear import hem_rows, close_armholes, standing_drape
@@ -1098,9 +1107,8 @@ def build_worker():
                 else:
                     group.remove([v.index])
     settle_underarms(rig,jacket,anatomy,equipment[0],poses)
+    clips = clip_poses()
     limit_sleeve_strain(rig,jacket,poses)
-    cloth_checks(rig,jacket,anatomy,poses)
-    bpy.data.objects.remove(anatomy,do_unlink=True)
     belt=equipment[0]
     labels=belt.data["fit_labels"]
     surface_tree,_=surface(jacket)
@@ -1115,6 +1123,51 @@ def build_worker():
             for name,w in (("Hips",.66),("Spine",.34)):
                 belt.vertex_groups[PREFIX+name].add([v.index],w,"REPLACE")
     layer_counts(rig)
+    # The MPFB base includes disconnected fitting shells and joint markers.
+    # Keep its continuous skin for section cuts and nearest-skin sampling.
+    full_anatomy=anatomy
+    anatomy=full_anatomy.copy()
+    anatomy.data=full_anatomy.data.copy()
+    scn.collection.objects.link(anatomy)
+    bm=bmesh.new()
+    bm.from_mesh(anatomy.data)
+    pending=set(bm.verts)
+    components=[]
+    while pending:
+        connected=[pending.pop()]
+        for v in connected:
+            for e in v.link_edges:
+                u=e.other_vert(v)
+                if u in pending:
+                    pending.remove(u)
+                    connected.append(u)
+        components.append(connected)
+    components.sort(key=len,reverse=True)
+    print("ANATOMY connected component sizes",[len(c) for c in components[:8]],flush=True)
+    bmesh.ops.delete(bm,geom=[v for c in components[1:] for v in c],context="VERTS")
+    bm.to_mesh(anatomy.data)
+    bm.free()
+    round4_checks("before", rig, body, anatomy, jacket, equipment[0], clips)
+    round4_back(rig, jacket, trunk, sleeve)
+    refine_joint_rows(rig,jacket)
+    round4_joints(rig, body, anatomy, jacket)
+    round4_shoulders(rig,(body,anatomy,jacket))
+    clear_visible_skin(body,jacket)
+    limit_sleeve_strain(rig,jacket,{**poses, **{n: clips[n] for n in
+                        ("bend_103", "bend_117", "crouch_work", "ladder_knee")}})
+    cloth_checks(rig,jacket,full_anatomy,poses)
+    bpy.data.objects.remove(full_anatomy,do_unlink=True)
+    for obj in equipment:
+        panel = 3 if obj.name.startswith("gear_legloop") else 1
+        mesh = jacket.data
+        mesh.calc_loop_triangles()
+        panels = mesh.attributes["cloth_panel"].data
+        allowed = (3,) if panel==3 else (1,2)
+        tris = [t.vertices[:] for t in mesh.loop_triangles if panels[t.polygon_index].value in allowed]
+        tree = BVHTree.FromPolygons([v.co for v in mesh.vertices], tris, all_triangles=True)
+        skin_from_suit(obj, rig, jacket, tree, tris, exact=True)
+    round4_checks("after", rig, body, anatomy, jacket, equipment[0], clips)
+    bpy.data.objects.remove(anatomy,do_unlink=True)
     for pose in ("rest","walk","crouch"):
         check_pose(rig,pose)
         report_clearances(equipment,jacket,pose)
@@ -1264,6 +1317,374 @@ def hip_fold(obj):
                 transfer=w.weight*amount
                 group.add([v.index],w.weight-transfer,"REPLACE")
                 hips.add([v.index],transfer,"ADD")
+
+
+def relax_left_crown(mesh, sleeve_faces, body_tree):
+    adjacent = {}
+    for f in mesh.polygons:
+        for edge in f.edge_keys:
+            adjacent.setdefault(edge,set()).add(f.index in sleeve_faces)
+    rail = {}
+    for (i,j), sides in adjacent.items():
+        if len(sides)==2:
+            rail.setdefault(i,[]).append(j)
+            rail.setdefault(j,[]).append(i)
+    def angles(sign):
+        result = {}
+        for i, neighbors in rail.items():
+            p = mesh.vertices[i].co
+            if p.z<=1.40 or sign*p.x<=0 or len(neighbors)!=2:
+                continue
+            samples = []
+            for j in neighbors:
+                prev, curr, remaining = i,j,.005
+                while remaining>0:
+                    a,b = mesh.vertices[prev].co,mesh.vertices[curr].co
+                    length=(b-a).length
+                    if remaining<=length:
+                        samples.append(a.lerp(b,remaining/length)-p)
+                        break
+                    remaining-=length
+                    nxt=[k for k in rail[curr] if k!=prev]
+                    if len(nxt)!=1:
+                        break
+                    prev,curr=curr,nxt[0]
+            if len(samples)==2:
+                result[i]=math.degrees((-samples[0]).angle(samples[1],0))
+        return result
+    right = max(angles(-1).values())
+    left = angles(1)
+    print("CROWN before max deg L/R",max(left.values()),right,flush=True)
+    sleeve = {i for f in mesh.polygons if f.index in sleeve_faces for i in f.vertices}
+    neighbors = {i:[] for i in sleeve}
+    for a,b in mesh.edge_keys:
+        if a in sleeve and b in sleeve:
+            neighbors[a].append(b)
+            neighbors[b].append(a)
+    for _ in range(24):
+        if max(left.values())<=right+5:
+            break
+        worst = mesh.vertices[max(left,key=left.get)].co.copy()
+        moves = []
+        for i in sleeve:
+            p=mesh.vertices[i].co
+            w=max(0.,1-(p-worst).length/.030)
+            ids=rail.get(i,neighbors[i])
+            if w and ids:
+                q=p.lerp(sum((mesh.vertices[j].co for j in ids),Vector())/len(ids),.35*w)
+                hit,n,_,_=body_tree.find_nearest(q)
+                q+=n*max(0.,.001-(q-hit).dot(n))
+                moves.append((i,q))
+        for i,q in moves:
+            mesh.vertices[i].co=q
+        left=angles(1)
+    mesh.update()
+    print("CROWN after max deg L/R",max(left.values()),right,flush=True)
+
+
+def smooth_ramp(value):
+    t = min(1., max(0., value))
+    return t*t*(3.-2.*t)
+
+
+def clear_visible_skin(body,jacket):
+    mesh = jacket.data
+    visible,_ = surface(body)
+    mesh.calc_loop_triangles()
+    panel = mesh.attributes["cloth_panel"].data
+    triangles = [t.vertices[:] for t in mesh.loop_triangles if panel[t.polygon_index].value in (1,2)]
+    for iteration in range(32):
+        cloth = BVHTree.FromPolygons([v.co for v in mesh.vertices],triangles,all_triangles=True)
+        pairs = cloth.overlap(visible)
+        if not pairs:
+            break
+        ids = {i for a,_ in pairs for i in triangles[a]}
+        regions={}
+        depth = 0.
+        for i in ids:
+            p = mesh.vertices[i].co
+            hit,n,_,_=visible.find_nearest(p)
+            inside = (hit-p).dot(n)
+            if iteration==0:
+                region=("neck" if p.z>1.37 and abs(p.x)<.14 else
+                        "cuff" if abs(p.x)>.22 and p.z<1.08 else
+                        "waist" if p.z<1.08 else "upper torso")
+                regions.setdefault(region,[]).append((*p,max(0.,inside)))
+            depth=max(depth,inside)
+            p+=n*min(.0025,max(.0001,.0006+inside))
+        if iteration==0:
+            for region,values in regions.items():
+                coords=np.array(values)
+                print("VISIBLE rest",region,"vertices",len(values),"bounds m",
+                      coords[:,:3].min(axis=0),coords[:,:3].max(axis=0),
+                      "vertex penetration mm",1000*coords[:,3].max(),flush=True)
+        mesh.update()
+
+
+def round4_shoulders(rig,objects):
+    for side in ("Left","Right"):
+        joint = rig.data.bones[PREFIX+side+"Arm"].head_local
+        axis = rig.data.bones[PREFIX+side+"Shoulder"].vector.normalized()
+        for obj in objects:
+            arm = obj.vertex_groups.get(PREFIX+side+"Arm")
+            shoulder = obj.vertex_groups.get(PREFIX+side+"Shoulder") or obj.vertex_groups.new(name=PREFIX+side+"Shoulder")
+            for v in obj.data.vertices:
+                delta=v.co-joint
+                along=delta.dot(axis)
+                if abs(along)>=.060 or delta.length>.105 or delta.z<-.035:
+                    continue
+                total=sum(g.weight for g in v.groups if g.group in (arm.index,shoulder.index))
+                if total:
+                    blend=smooth_ramp(.5+along/.12)
+                    arm.add([v.index],total*blend,"REPLACE")
+                    shoulder.add([v.index],total*(1-blend),"REPLACE")
+
+
+def section_area(points, triangles, joint, normal):
+    """Integrate oriented triangle/plane segments by signed projected area."""
+    tri = points[triangles]-joint
+    level = tri @ normal
+    cut = (level.min(axis=1)<0) & (level.max(axis=1)>=0)
+    tri, level = tri[cut], level[cut]
+    ends = [np.zeros((len(tri),3)) for _ in range(2)]
+    for i in range(3):
+        j = (i+1)%3
+        for k, mask in enumerate(((level[:,i]<0)&(level[:,j]>=0),
+                                  (level[:,i]>=0)&(level[:,j]<0))):
+            t = level[mask,i]/(level[mask,i]-level[mask,j])
+            ends[k][mask] = tri[mask,i]+t[:,None]*(tri[mask,j]-tri[mask,i])
+    return abs(np.cross(*ends).sum(axis=0) @ normal)*.5
+
+
+def round4_checks(stage, rig, body, anatomy, jacket, harness, clips):
+    def topology(obj):
+        obj.data.calc_loop_triangles()
+        return np.array([t.vertices[:] for t in obj.data.loop_triangles])
+    cloth = topology(jacket)
+    skin = topology(anatomy)
+    panel = jacket.data.attributes["cloth_panel"].data
+    codes = np.array([panel[t.polygon_index].value for t in jacket.data.loop_triangles])
+    def coordinates(obj):
+        return np.array([v.co[:] for v in obj.data.vertices])
+    rest = coordinates(jacket)
+    body_rest = coordinates(anatomy)
+    height = np.array([v.value for v in jacket.data.attributes["yoke_height"].data])
+    gusset=jacket.data.materials.find("Gusset twill")
+    exterior=np.array([t.material_index!=gusset for t in jacket.data.loop_triangles])
+    band = cloth[(codes==1)&exterior&((rest[:,1]>0)&(abs(height)<=.060))[cloth].all(axis=1)]
+    base = {}
+    joint_skin = {}
+    for side in ("Left","Right"):
+        for parent,child in (("UpLeg","Leg"),("Arm","ForeArm")):
+            groups={anatomy.vertex_groups[PREFIX+side+b].index for b in (parent,child)}
+            mass=np.array([sum(w.weight for w in v.groups if w.group in groups) for v in anatomy.data.vertices])
+            joint_skin[side,child]=skin[(mass[skin].mean(axis=1)>.4)]
+    for pose in ("rest","crouch",*clips):
+        if pose in clips:
+            apply_arm_pose(rig, clips[pose])
+        else:
+            check_pose(rig,pose)
+        graph = bpy.context.evaluated_depsgraph_get()
+        outer = coordinates(jacket.evaluated_get(graph))
+        inner = coordinates(anatomy.evaluated_get(graph))
+        visible,_ = surface(body.evaluated_get(graph))
+        tree = lambda ids: BVHTree.FromPolygons(outer,cloth[ids],all_triangles=True)
+        shell, sleeves, pants = (tree(codes==p) for p in (1,2,3))
+        equipment = harness.evaluated_get(graph)
+        gear_tree,_ = surface(equipment)
+        distances = [1000*min(shell.find_nearest(v.co)[3],sleeves.find_nearest(v.co)[3]) for v in equipment.data.vertices]
+        print("ROUND4",stage,pose,"harness max/p95 mm",np.round(np.percentile(distances,[100,95]),3),
+              "gear/jacket gear/body jacket/body pants/body sleeve/trunk pairs",
+              len(gear_tree.overlap(shell))+len(gear_tree.overlap(sleeves)),len(gear_tree.overlap(visible)),
+              len(shell.overlap(visible))+len(sleeves.overlap(visible)),len(pants.overlap(visible)),
+              len(sleeves.overlap(shell)),flush=True)
+        if pose.startswith("bend_"):
+            support = BVHTree.FromPolygons(inner,skin,all_triangles=True)
+            view=gear.B(.35,.55,-1).normalized()
+            exposed=tree((codes==1)|(codes==2))
+            inside=0
+            for tri in outer[band]:
+                centre=Vector(tri.mean(axis=0))
+                normal=Vector(np.cross(tri[1]-tri[0],tri[2]-tri[0]))
+                if normal.dot(view)<0:
+                    hit=exposed.ray_cast(centre+2*view,-view)[0]
+                    inside+=hit is not None and (hit-centre).length<1.e-5
+            print("ROUND4",stage,pose,"yoke max mm/stretch %",
+                  round(max(support.find_nearest(outer[i])[3] for i in np.unique(band))*1000,2),
+                  round(face_extension(rest[band],outer[band]).max(),2),"visible inside",inside,flush=True)
+        for side in ("Left","Right"):
+            shoulder=rig.data.bones[PREFIX+side+"Arm"].head_local
+            near=np.linalg.norm(rest-np.array(shoulder),axis=1)<.090
+            deltoid=cloth[exterior&(codes==2)&near[cloth].all(axis=1)]
+            skin_near=(np.linalg.norm(body_rest-np.array(shoulder),axis=1)<.090)&(
+                       body_rest[:,2]>shoulder.z-.05)
+            cap=skin[skin_near[skin].all(axis=1)]
+            print("DELTOID",stage,pose,side,"body/jacket max stretch %",
+                  round(face_extension(body_rest[cap],inner[cap]).max(),2),
+                  round(face_extension(rest[deltoid],outer[deltoid]).max(),2),flush=True)
+            knee=rig.data.bones[PREFIX+side+"Leg"].head_local
+            leg=cloth[(codes==3)&(rest[cloth,0]*knee.x>0).all(axis=1)]
+            upper=leg[(rest[leg,2]>knee.z).all(axis=1)]
+            lower=leg[(rest[leg,2]<knee.z).all(axis=1)]
+            thigh=BVHTree.FromPolygons(outer,upper,all_triangles=True)
+            calf=BVHTree.FromPolygons(outer,lower,all_triangles=True)
+            print("TROUSERS",stage,pose,side,"thigh/calf pairs",len(thigh.overlap(calf)),flush=True)
+            for parent,child,p in (("UpLeg","Leg",3),("Arm","ForeArm",2)):
+                pb = rig.pose.bones[PREFIX+side+child]
+                normal = ((pb.tail-pb.head).normalized()+
+                          (pb.parent.tail-pb.parent.head).normalized()).normalized()
+                joint = np.array(pb.head)
+                areas = []
+                for points,triangles,source in ((inner,joint_skin[side,child],body_rest),(outer,cloth[codes==p],rest)):
+                    # Select the joint neighbourhood in material coordinates so
+                    # the other leg or the torso cannot enter a folded section.
+                    dist = np.linalg.norm(source-np.array(pb.bone.head_local),axis=1)
+                    local = triangles[(dist[triangles]<(.22 if p==3 else .145)).all(axis=1)]
+                    areas.append(section_area(points,local,joint,np.array(normal)))
+                    if p==3 and source is body_rest:
+                        tree_leg=BVHTree.FromPolygons(points,local,all_triangles=True)
+                        forward=np.array(pb.matrix.to_quaternion() @ pb.bone.matrix_local.to_quaternion().inverted() @ Vector((0,-1,0)))
+                        forward-=np.array(normal)*np.dot(forward,normal)
+                        ray=tree_leg.ray_cast(joint,forward)[3]
+                        print("CAP",stage,pose,side,"mm",None if ray is None else round(1000*ray,3),flush=True)
+                key = (side,child)
+                if pose=="rest":
+                    base[key] = np.array(areas)
+                print("SECTION",stage,pose,side,child,"body/cloth %",np.round(
+                      100*np.array(areas)/np.maximum(base[key],1e-12),2),flush=True)
+    check_pose(rig,"rest")
+
+
+def round4_back(rig, jacket, trunk, sleeve):
+    mesh = jacket.data
+    gusset=mesh.materials.find("Gusset twill")
+    edges={}
+    panels=mesh.attributes["cloth_panel"].data
+    for f in mesh.polygons:
+        if panels[f.index].value==1:
+            for edge in f.edge_keys:
+                edges.setdefault(edge,set()).add(f.material_index==gusset)
+    rim=[(mesh.vertices[i].co.copy(),mesh.vertices[j].co.copy())
+         for (i,j),kinds in edges.items() if len(kinds)==2]
+    if not rim:
+        raise ValueError("Missing split armscye")
+    changed=0
+    peak=0.
+    for i in trunk - sleeve:
+        v = mesh.vertices[i]
+        if v.co.y <= 0:
+            continue
+        side = "Left" if v.co.x > 0 else "Right"
+        arm = jacket.vertex_groups[PREFIX+side+"Arm"]
+        w = sum(g.weight for g in v.groups if g.group == arm.index)
+        if w<=0 or v.co.z<1.20:
+            continue
+        closest=[]
+        for a,b in rim:
+            delta=b-a
+            t=max(0.,min(1.,(v.co-a).dot(delta)/max(delta.length_squared,1.e-14)))
+            point=a+t*delta
+            closest.append(((point-v.co).length,point))
+        d,seam=min(closest,key=lambda item:item[0])
+        if abs(v.co.x)>abs(seam.x):
+            continue
+        peak=max(peak,w)
+        removed = w*smooth_ramp(d/.080)
+        if removed:
+            changed+=1
+            shoulder = rig.data.bones[PREFIX+side+"Arm"].head_local
+            share = .30*smooth_ramp(1-(v.co-shoulder).length/.040)
+            arm.add([i], w-removed, "REPLACE")
+            for name, amount in ((side+"Shoulder", share), ("Spine2", 1-share)):
+                group = jacket.vertex_groups.get(PREFIX+name) or jacket.vertex_groups.new(name=PREFIX+name)
+                group.add([i], removed*amount, "ADD")
+    print("BACK arm weights transferred vertices / original max",changed,peak,flush=True)
+
+
+def refine_joint_rows(rig,jacket):
+    bm=bmesh.new()
+    bm.from_mesh(jacket.data)
+    panel=bm.faces.layers.int["cloth_panel"]
+    for side in ("Left","Right"):
+        for parent,child,code,half in (("UpLeg","Leg",3,.060),("Arm","ForeArm",2,.050)):
+            joint=rig.data.bones[PREFIX+side+child].head_local
+            axis=(joint-rig.data.bones[PREFIX+side+parent].head_local).normalized()
+            faces=[f for f in bm.faces if f[panel]==code and f.calc_center_median().x*joint.x>0]
+            verts={v for f in faces for v in f.verts}
+            edges={e for f in faces for e in f.edges}
+            levels={v:(v.co-joint).dot(axis) for v in verts}
+            # Every longitudinal path across the band must cross three rows.
+            queue=[(v,0) for v in verts if levels[v]<-half and any(
+                levels.get(e.other_vert(v),-half)>=-half for e in v.link_edges if e in edges)]
+            seen={v for v,_ in queue}
+            minimum=None
+            for v,count in queue:
+                if levels[v]>half:
+                    minimum=count-1
+                    break
+                for e in v.link_edges:
+                    u=e.other_vert(v)
+                    if e in edges and u not in seen and levels[u]>=-half:
+                        seen.add(u)
+                        queue.append((u,count+1))
+            if minimum is None:
+                raise ValueError(f"No longitudinal path through {side} {child}")
+            print("JOINT ROWS",side,child,"minimum",minimum,flush=True)
+            if minimum<3:
+                for h in (-.67*half,0.,.67*half):
+                    crossing=[f for f in bm.faces if f[panel]==code and f.calc_center_median().x*joint.x>0
+                              and min((v.co-joint).dot(axis) for v in f.verts)<h
+                              and max((v.co-joint).dot(axis) for v in f.verts)>h]
+                    geom={v for f in crossing for v in f.verts}|{e for f in crossing for e in f.edges}|set(crossing)
+                    bmesh.ops.bisect_plane(bm,geom=list(geom),dist=.00001,plane_co=joint+h*axis,plane_no=axis)
+    bm.to_mesh(jacket.data)
+    bm.free()
+    jacket.data.update()
+
+
+def round4_joints(rig, body, anatomy, jacket):
+    mesh = jacket.data
+    panels = mesh.attributes["cloth_panel"].data
+    members = {p: {i for f in mesh.polygons if panels[f.index].value == p for i in f.vertices}
+               for p in (2, 3)}
+    for side in ("Left", "Right"):
+        for parent, child, width, taper, room, panel in (
+                ("UpLeg","Leg",.120,.100,.009,3), ("Arm","ForeArm",.100,.080,.007,2)):
+            start = rig.data.bones[PREFIX+side+parent].head_local
+            joint = rig.data.bones[PREFIX+side+child].head_local
+            axis = (joint-start).normalized()
+            def station(v):
+                delta = v.co-joint
+                along = delta.dot(axis)
+                return along, (delta-along*axis).length
+            for obj in (body, anatomy):
+                groups = [obj.vertex_groups[PREFIX+side+b] for b in (parent,child)]
+                for v in obj.data.vertices:
+                    along, radius = station(v)
+                    if abs(along) >= width/2 or radius > .14:
+                        continue
+                    mass = sum(w.weight for w in v.groups if w.group in (groups[0].index,groups[1].index))
+                    if mass < .001:
+                        continue
+                    blend = smooth_ramp(.5+along/width)
+                    cap = (joint.y-v.co.y)*(1 if panel==3 else -1)
+                    bias = (.15 if panel==3 else .10)*smooth_ramp(cap/.03)
+                    blend += bias*smooth_ramp(1-abs(along)/(.04 if panel==3 else .03))
+                    blend = min(1., blend)
+                    for group, weight in zip(groups, (1-blend,blend)):
+                        group.add([v.index],mass*weight,"REPLACE")
+            verts = []
+            for i in members[panel]:
+                v = mesh.vertices[i]
+                along, radius = station(v)
+                if abs(along)<taper and radius<.14 and v.co.x*joint.x>0:
+                    verts.append(v)
+            tree, triangles = surface(anatomy)
+            skin_from_suit(jacket,rig,anatomy,tree,triangles,exact=True,vertices=verts)
+            offsets = [(v, v.normal.copy()*room*smooth_ramp(1-abs(station(v)[0])/taper)) for v in verts]
+            for v, offset in offsets:
+                v.co += offset
+            mesh.update()
 
 
 def lower_skin(obj):
@@ -1470,6 +1891,48 @@ def raised_arm_poses():
     return poses
 
 
+def clip_poses():
+    import build_motions as motion
+    glb = motion.GLB(HERE.parent / "preview3" / "tex" / "driver.glb")
+    skeleton = motion.Skeleton(glb)
+    actions = {a["name"]: a for a in glb.animations}
+    chains = [("Hips", "Spine", "Spine1", "Spine2", "Neck", "Head")]
+    for side in ("Left", "Right"):
+        for chain in (("Shoulder", "Arm", "ForeArm", "Hand"), ("UpLeg", "Leg", "Foot", "ToeBase")):
+            chains.append(tuple(side + bone for bone in chain))
+
+    def directions(action, time):
+        state = skeleton.state(skeleton.sample(glb, action, time))
+        result = {}
+        for chain in chains:
+            for parent, child in zip(chain, chain[1:]):
+                d = state.get(child) - state.get(parent)
+                result[parent] = Vector((d[0], -d[2], d[1])).normalized()
+        return result
+
+    samples = (("bend_103", "bend_place", 1.03), ("bend_117", "bend_place", 1.17),
+               ("crouch_work", "crouch_work", .6), ("turn_valve", "turn_valve", 1.47),
+               ("press_chest", "press_chest", .75), ("harness_on", "harness_on", 2.2),
+               ("pull_down", "pull_down", 1.85), ("reach_up", "reach_up", .9),
+               ("idle_0", "idle_sym", 0.), ("idle_1", "idle_sym", 1.),
+               ("harness_280", "harness_on", 2.8), ("lever_pull", "lever_pull", .7))
+    poses = {name: directions(actions[clip], t) for name, clip, t in samples}
+    for clip, label in (("ladder_up", "ladder_knee"), ("walk_sym", "walk_sym")):
+        action = actions[clip]
+        end = max(glb.stream(s["input"])[-1, 0] for s in action["samplers"])
+        frames = [directions(action, i / 30) for i in range(int(end * 30 + 1e-4) + 1)]
+        angles = [min((-d[side+"UpLeg"]).angle(d[side+"Leg"]) for side in ("Left", "Right")) for d in frames]
+        frame = int(np.argmin(angles))
+        poses[label] = frames[frame]
+        print("CLIP knee", clip, frame, math.degrees(angles[frame]), flush=True)
+        if clip == "walk_sym":
+            for side in ("Left", "Right"):
+                angles = [math.atan2(-d[side+"UpLeg"].y, -d[side+"UpLeg"].z)
+                          - math.atan2(d["Hips"].y, d["Hips"].z) for d in frames]
+                poses["walk_hip_"+side.lower()] = frames[int(np.argmax(angles))]
+    return poses
+
+
 def apply_arm_pose(rig,directions):
     check_pose(rig,"rest")
     for bone,direction in directions.items():
@@ -1484,7 +1947,10 @@ def limit_sleeve_strain(rig,jacket,poses):
     homogeneous=np.column_stack((xyz,np.ones(len(xyz))))
     panels=mesh.attributes["cloth_panel"].data
     for side,sign in (("Left",1),("Right",-1)):
-        groups=[jacket.vertex_groups[PREFIX+n] for n in ("Spine2",side+"Arm",side+"ForeArm")]
+        bones=["Spine2",side+"Arm",side+"ForeArm"]
+        if "bend_103" in poses:
+            bones.append(side+"Shoulder")
+        groups=[jacket.vertex_groups[PREFIX+n] for n in bones]
         triangles=np.array([t.vertices[:] for t in mesh.loop_triangles
                             if panels[t.polygon_index].value==2 and sign*xyz[t.vertices[0],0]>0])
         ids,tri=np.unique(triangles,return_inverse=True)
@@ -1502,7 +1968,9 @@ def limit_sleeve_strain(rig,jacket,poses):
         tri=tri[valid]
         inverse=np.linalg.inv(basis[valid])
         probes=[]
-        for directions in poses.values():
+        shoulder=np.array(rig.data.bones[PREFIX+side+"Arm"].head_local)
+        deltoid=(np.linalg.norm(xyz[ids][tri]-shoulder,axis=2)<.090).all(axis=1)
+        for label,directions in poses.items():
             apply_arm_pose(rig,directions)
             posed=np.array([v.co[:] for v in jacket.evaluated_get(bpy.context.evaluated_depsgraph_get()).data.vertices])[ids]
             transforms=[]
@@ -1510,12 +1978,17 @@ def limit_sleeve_strain(rig,jacket,poses):
                 pb=rig.pose.bones[group.name]
                 transforms.append(homogeneous[ids] @ np.array(pb.matrix @ pb.bone.matrix_local.inverted())[:3].T)
             motion=np.stack(transforms,axis=1)
-            probes.append((posed-(weights[:,:,None]*motion).sum(axis=1),motion))
+            bound=np.full(len(tri),1.575)
+            if "bend_103" in poses:
+                if label=="side_120":
+                    bound[:]=1.5001
+                bound[deltoid]=1.30
+            probes.append((posed-(weights[:,:,None]*motion).sum(axis=1),motion,bound))
         # Most faces already satisfy the bound. Refresh the active set periodically
         # so a correction at the elbow cannot introduce strain in the adjacent row.
         for iteration in range(1800):
             changed=False
-            for k,(base,motion) in enumerate(probes):
+            for k,(base,motion,bound) in enumerate(probes):
                 if iteration%12==0:
                     if k==0: active=[]
                     active.append(np.arange(len(tri)))
@@ -1524,7 +1997,7 @@ def limit_sleeve_strain(rig,jacket,poses):
                 pos=(base+(weights[:,:,None]*motion).sum(axis=1))[tri[idx]]
                 grad=(pos[:,1:]-pos[:,:1]).transpose(0,2,1)@inverse[idx]
                 u,d,v=np.linalg.svd(grad,full_matrices=False)
-                bad=d[:,0]>1.575
+                bad=d[:,0]>bound[idx]
                 active[k]=idx[bad]
                 if not bad.any(): continue
                 changed=True
@@ -1539,7 +2012,7 @@ def limit_sleeve_strain(rig,jacket,poses):
                 rows=np.arange(len(hit))[:,None]
                 cols=np.arange(3)
                 gain=slope[rows,cols,hi]-slope[rows,cols,lo]
-                step=(d[bad,0]-1.56)[:,None]*gain/(gain**2).sum(axis=1).clip(1e-10)[:,None]
+                step=(d[bad,0]-bound[hit]+.015)[:,None]*gain/(gain**2).sum(axis=1).clip(1e-10)[:,None]
                 step=np.minimum(weights[corners,hi],np.clip(step,0,.012))*.75
                 delta=np.zeros_like(weights)
                 np.add.at(delta,(corners,hi),-step)
@@ -1840,21 +2313,47 @@ def render(out, rig, old, only=None, draft=False):
             name="arm_up_"+label+suffix
             pose_views[name]=arm_poses[label]
             views.append((name,angle,(0,1.04,0),2.15,(640,900)))
+    clips = clip_poses()
+    clips["rest"] = {}
+    hidden = set()
+    closeups = set()
+    for label, directions in clips.items():
+        off = label in ("bend_103", "bend_117", "crouch_work", "ladder_knee")
+        for view, direction in (("front",(0,0,1)), ("back",(0,0,-1)), ("side",(1,0,0))):
+            if label=="rest" and view=="front":
+                continue
+            name = f"clip_{label}_{view}"
+            pose_views[name] = directions
+            views.append((name,direction,(0,.90,0),2.05,(640,900)))
+            if off:
+                hidden.add(name)
+                if label in ("bend_103","ladder_knee") and view in ("back","side"):
+                    pose_views[name+"_on"] = directions
+                    views.append((name+"_on",direction,(0,.90,0),2.05,(640,900)))
+        if label.startswith("bend_"):
+            name = f"clip_{label}_blade"
+            pose_views[name] = directions
+            hidden.add(name)
+            closeups.add(name)
+            views.append((name,(.35,.55,-1),shoulder_target,.55,(700,700)))
     for name,direction,target,height,size in views:
         if only and name not in only:
             continue
-        if name.startswith("arm_up_"):
+        if name in pose_views:
             apply_arm_pose(rig,pose_views[name])
         else:
             check_pose(rig,"rest")
         for part in ("gear_harness","gear_legloop_L","gear_legloop_R"):
-            bpy.data.objects[part].hide_render = name.endswith("_off")
+            bpy.data.objects[part].hide_render = name.endswith("_off") or name in hidden
         scn.cycles.samples = 4 if draft else 20
         cam.data.type = "ORTHO"
+        if name in closeups:
+            blade = rig.matrix_world @ (rig.pose.bones[PREFIX+"RightShoulder"].head.lerp(rig.pose.bones[PREFIX+"RightArm"].head,.7))
+            target = (blade.x,blade.z-.04,-blade.y-.05)
         cam.location = gear.B(*target)+gear.B(*direction).normalized()*5
         cam.rotation_euler = (-gear.B(*direction)).to_track_quat("-Z","Y").to_euler()
         cam.data.ortho_scale = height*max(1,size[0]/size[1])
-        if name in pose_views:
+        if name in pose_views and name not in closeups:
             # A sideways reach can extend past the portrait frame. Centre
             # the projected garment and hands while retaining the standing scale.
             right=cam.rotation_euler.to_quaternion() @ Vector((1,0,0))
@@ -1870,7 +2369,7 @@ def render(out, rig, old, only=None, draft=False):
             cam.data.ortho_scale=max(cam.data.ortho_scale,(hi-lo+.12)*size[1]/size[0])
         scn.render.resolution_x,scn.render.resolution_y = size
         scn.render.resolution_percentage = 55 if draft else 100
-        scn.render.filepath = str(out/((name if name.startswith("arm_up_") else "worker_"+name)+".png"))
+        scn.render.filepath = str(out/((name if name in pose_views else "worker_"+name)+".png"))
         bpy.ops.render.render(write_still=True)
 
 
