@@ -15,6 +15,15 @@ const ERR = {
 /* one id per finished training/exam (a retry after a lost answer is stored once). crypto.randomUUID only exists on https
    and localhost: a phone on the site's plain-http LAN address threw before the save ran, so fall back to getRandomValues */
 const newAttemptId = () => crypto.randomUUID?.() ?? "10000000-1000-4000-8000-100000000000".replace(/[018]/g, (c) => (c ^ (crypto.getRandomValues(new Uint8Array(1))[0] & (15 >> (c / 4)))).toString(16));
+/* a record whose save failed waits on this device (per plate, no token) and is sent again at the next home screen; the attempt id keeps it single */
+const PEND = "edu-pending";
+const pending = () => { try { return JSON.parse(store.get(PEND)) || []; } catch { return []; } };
+async function saveAttempt(rec) {
+  const rest = pending().filter((p) => p.rec.p_attempt_id !== rec.p_attempt_id), keep = (l) => store.set(PEND, l.length ? JSON.stringify(l) : null);
+  try { await rpc("record_attempt", { ...rec, p_token: token }); keep(rest); }
+  catch (e) { keep([...rest, { plate: me.plate, rec: { ...rec, p_token: undefined } }]); throw e; }
+}
+const flushPending = async () => { for (const p of pending()) if (p.plate === me.plate) await saveAttempt(p.rec).catch(() => {}); };
 async function rpc(fn, args = {}) {
   let r;
   try { r = await fetch(API + fn, { method: "POST", headers: { apikey: KEY, "Content-Type": "application/json" }, body: JSON.stringify(args) }); }
@@ -67,6 +76,7 @@ const waitSim = () => new Promise((res) => { // the 3D page: wait up to 20 s, th
   t();
 });
 function simFailed() {
+  starting = false;
   leaveSim(); free = false; document.body.classList.remove("free"); backBtn.hidden = true;
   const gl = (() => { try { return !!document.createElement("canvas").getContext("webgl2"); } catch { return false; } })();
   screen(`<h1>3D 화면을 불러오지 못했습니다</h1>
@@ -141,7 +151,7 @@ function showLogin(note = "") {
 }
 function showSignup() {
   screen(`
-    ${hero("회원가입", "가입 신청 뒤 관리자가 승인하면 교육을 받을 수 있습니다.")}
+    ${hero("회원가입", "가입하면 교육과 시험을 받을 수 있습니다. 관리자 승인이 필요할 수 있습니다.")}
     <form id="signForm" class="form">
       <label for="sp">차량번호</label><input id="sp" placeholder="예: 12가3456" required>
       <label for="sw">비밀번호 (4자 이상)</label><input id="sw" type="password" autocomplete="new-password" required>
@@ -197,6 +207,7 @@ async function showHome() {
   $a("#goFree").onclick = openFree;
   $a("#out").onclick = logout;
   const sheet = s.firstElementChild; // .sheet is new for every screen: tells a late answer that this screen was left
+  await flushPending();
   try {
     const list = await rpc("my_attempts", { p_token: token });
     const ex = list.filter((a) => a.kind === "exam"), passed = ex.find((a) => a.passed);
@@ -269,8 +280,11 @@ async function askEvent(ev, head, kind) { // an abnormal situation: training sho
     if ((await choose([1])) === "quit") return "quit";
   }
 }
+let starting = false; // the 3D page may still be loading: a second tap must not start a second session
 async function runSession(kind) {
-  const SIM = await waitSim(), m = modeOf(me.fuel), Q = QUESTIONS[m];
+  if (session || starting) return;
+  starting = true; const SIM = await waitSim(); starting = false;
+  const m = modeOf(me.fuel), Q = QUESTIONS[m];
   session = { kind, quit: false };
   enterSim(); SIM.setAuto(false); SIM.resetScene(m); SIM.goView("follow");
   const steps = SIM.STEPS[m], mistakes = []; let firstTry = 0, doneSteps = 0;
@@ -322,20 +336,20 @@ async function runSession(kind) {
     leaveSim(); poke();
     if (kind !== "exam") return showHome();
     const stop = { p_token: token, p_kind: "exam", p_score: 0, p_mistakes: [...mistakes, `중단 (${doneSteps}/${steps.length}단계)`], p_attempt_id: newAttemptId() };
-    try { await rpc("record_attempt", stop); return showHome(); }
+    try { await saveAttempt(stop); return showHome(); }
     catch (e) { // the driver was told "0 points will be recorded": a failed save must not vanish silently
       screen(`${hero("시험 중단", "")}<p class="msg">${esc(errText(e))} 중단 기록(0점)이 저장되었는지 확인하지 못했습니다.</p>
         <button class="big ghost" id="retry" type="button">다시 저장</button><button class="big primary" id="home" type="button">처음 화면으로</button>`);
       $a("#home").onclick = showHome;
       const retry = $a("#retry");
-      retry.onclick = async () => { busyBtn(retry, true); try { await rpc("record_attempt", stop); if (retry.isConnected) showHome(); } catch (e2) { if (!retry.isConnected) return; busyBtn(retry, false); msg(`${errText(e2)} 중단 기록이 저장되지 않았습니다.`); } };
+      retry.onclick = async () => { busyBtn(retry, true); try { await saveAttempt(stop); if (retry.isConnected) showHome(); } catch (e2) { if (!retry.isConnected) return; busyBtn(retry, false); msg(`${errText(e2)} 중단 기록이 저장되지 않았습니다.`); } };
       return;
     }
   }
   const score = Math.round((100 * firstTry) / total);
   const rec = { p_token: token, p_kind: kind, p_score: kind === "exam" ? score : null, p_mistakes: mistakes, p_attempt_id: newAttemptId() }; // one id per attempt: a retry after a lost answer is stored once
   let err = "";
-  try { await rpc("record_attempt", rec); }
+  try { await saveAttempt(rec); }
   catch (e) { err = errText(e); }
   leaveSim(); poke();
   const passed = kind === "exam" && score >= PASS;
@@ -355,7 +369,7 @@ async function runSession(kind) {
   const retry = $a("#retry"); // a network blip at the end must not cost a passed exam: save the same record again
   if (retry) retry.onclick = async () => {
     busyBtn(retry, true);
-    try { await rpc("record_attempt", rec); if (!retry.isConnected) return; /* already on another screen */ retry.remove(); if (passed) $a(".lead").textContent = "수고하셨습니다. 합격 기록이 저장되었습니다."; msg("기록을 저장했습니다.", true); }
+    try { await saveAttempt(rec); if (!retry.isConnected) return; /* already on another screen */ retry.remove(); if (passed) $a(".lead").textContent = "수고하셨습니다. 합격 기록이 저장되었습니다."; msg("기록을 저장했습니다.", true); }
     catch (e) { if (!retry.isConnected) return; busyBtn(retry, false); msg(`${errText(e)} 결과가 저장되지 않았습니다.`); }
   };
 }
@@ -446,7 +460,7 @@ function renderTab() {
   body.innerHTML = list.length ? table(list, ["plate", "name", "company", "fuel", "status", "trainings", "best", "pass", "actions"]) : `<p class="lead">${tab === "pending" ? "승인을 기다리는 가입 신청이 없습니다." : "가입한 기사가 없습니다."}</p>`;
   body.querySelectorAll("[data-act]").forEach((b) => (b.onclick = () => act(b.dataset.act, b.dataset.id, b)));
   body.querySelectorAll("select[data-fuel]").forEach((s) => (s.onchange = async () => {
-    try { await rpc("admin_set_fuel", { p_token: token, p_driver: s.dataset.fuel, p_fuel: s.value }); msg("유종을 바꿨습니다. 다음 교육부터 바뀐 과정으로 들어갑니다.", true); await loadDrivers(); } catch (e) { msg(errText(e)); }
+    try { await rpc("admin_set_fuel", { p_token: token, p_driver: s.dataset.fuel, p_fuel: s.value }); msg("유종을 바꿨습니다. 다음 교육부터 바뀐 과정으로 들어갑니다.", true); await loadDrivers(); } catch (e) { s.value = s.querySelector("option[selected]").value; msg(errText(e)); }
   }));
 }
 const COLS = { plate: "차량번호", name: "성명", company: "소속", fuel: "유종", status: "상태", trainings: "교육", best: "최고점", pass: "합격일 / 경과", actions: "" };
@@ -556,7 +570,11 @@ async function route() {
   leaveSim(); app.classList.remove("wide");
   if (!token) return showLogin();
   try { me = { ...(me || {}), ...(await rpc("me", { p_token: token })) }; }
-  catch (e) { token = null; sess.set("edu-token", null); return showLogin(e.message === "network" ? ERR.network : ""); }
+  catch (e) {
+    if (e.message === "session_expired" || e.message === "not_approved") { token = null; sess.set("edu-token", null); return showLogin(); }
+    screen(`${hero("연결 확인", "")}<p class="msg">${esc(errText(e))}</p><button class="big primary" id="again" type="button">다시 시도</button><button class="link" id="out" type="button">로그아웃</button>`); // a blip keeps the login
+    $a("#again").onclick = route; $a("#out").onclick = logout; return;
+  }
   poke();
   return me.role === "admin" ? showAdmin() : showHome();
 }
