@@ -458,7 +458,7 @@ function cell(d, c) {
   if (c === "pass") return esc(passText(d)) || "-";
   if (c === "trainings") return `<span class="num">${d.trainings}</span>`;
   if (c === "actions") return `<div class="acts">${d.status !== "approved" ? `<button class="btn ok" data-act="approve" data-id="${d.id}" type="button">승인</button>` : ""}${d.status === "pending" ? `<button class="btn" data-act="reject" data-id="${d.id}" type="button">반려</button>` : ""}
-    <button class="btn" data-act="history" data-id="${d.id}" type="button">기록</button><button class="btn" data-act="pw" data-id="${d.id}" type="button">비밀번호 초기화</button><button class="btn danger" data-act="del" data-id="${d.id}" type="button">삭제</button></div>`;
+    <button class="btn" data-act="history" data-id="${d.id}" type="button">기록</button><button class="btn" data-act="access" data-id="${d.id}" type="button">접속 기록</button><button class="btn" data-act="pw" data-id="${d.id}" type="button">비밀번호 초기화</button><button class="btn danger" data-act="del" data-id="${d.id}" type="button">삭제</button></div>`;
   return esc(d[c]);
 }
 const table = (list, cols) => `<div class="table-wrap"><table><thead><tr>${cols.map((c) => `<th>${COLS[c]}</th>`).join("")}</tr></thead><tbody>${list.map((d) => `<tr>${cols.map((c) => `<td>${cell(d, c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
@@ -466,6 +466,14 @@ async function act(kind, id, btn) {
   const d = drivers.find((x) => x.id === id);
   try {
     if (kind === "approve" || kind === "reject") { await rpc("admin_set_status", { p_token: token, p_driver: id, p_status: kind === "approve" ? "approved" : "rejected" }); msg(`${d.plate} ${kind === "approve" ? "승인" : "반려"}했습니다.`, true); return loadDrivers(); }
+    if (kind === "access") { /* login dates of the last year (access_log, written by the login function) */
+      const seq = ++viewSeq, list = await rpc("admin_access_log", { p_token: token, p_driver: id });
+      if (seq !== viewSeq) return;
+      $a("#tabBody").innerHTML = `<div class="bar"><b>${esc(d.plate)} · ${esc(d.name)} 접속 기록 (로그인 기준, 최근 1년)</b><span class="grow"></span><button class="btn" id="backList" type="button">목록으로</button></div>${list.length
+        ? `<div class="table-wrap"><table><thead><tr><th>접속 일시</th></tr></thead><tbody>${list.map((t) => `<tr><td>${esc(when(t))}</td></tr>`).join("")}</tbody></table></div>`
+        : '<p class="lead">최근 1년 동안 접속 기록이 없습니다.</p>'}`;
+      tab = "history"; $a("#backList").onclick = () => { tab = "all"; renderTab(); }; return;
+    }
     if (kind === "history") {
       const seq = ++viewSeq, list = await rpc("admin_attempts", { p_token: token, p_driver: id });
       if (seq !== viewSeq) return; /* the admin moved on (another tab or driver) while this loaded */
